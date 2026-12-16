@@ -25,6 +25,7 @@ import {
   Trash2,
   LayoutGrid,
   Table,
+  Clapperboard,
 } from 'lucide-react';
 import {
   LagaAmalSeasonData,
@@ -38,6 +39,7 @@ import { HeroAvatar } from './HeroAvatar';
 import { recalculateSeasonStats, EMPTY_SEASON, sortSeasonsDescending } from '../utils/seasonCalculations';
 import { syncLagaAmalToFirestore } from '../services/firestoreSync';
 import { teamDisplayName } from '../utils/teamLabels';
+import { openSeasonWrapped } from './SeasonWrappedLauncher';
 
 type SubTab = 'standings' | 'heroPicks' | 'heroPool' | 'matchLogs';
 type SortField = 'score' | 'mvp' | 'antam' | 'silver' | 'coklat' | 'matches' | 'winRate' | 'avgScore';
@@ -560,6 +562,18 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
 
           {/* Action buttons */}
           <div className="flex flex-wrap items-center gap-2">
+            {currentSeason.id && (
+              <button
+                id="btn-open-season-wrapped"
+                onClick={() => openSeasonWrapped(currentSeason.id)}
+                className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#E8B33D] to-[#C97A3D] px-3 py-2 text-xs font-black text-[#161311] shadow-md hover:brightness-110 transition cursor-pointer"
+                title="Tonton rekap season ala Spotify Wrapped"
+              >
+                <Clapperboard size={14} />
+                <span>Season Wrapped</span>
+              </button>
+            )}
+
             <button
               id="btn-import-csv-laga-amal"
               onClick={() => setIsImportModalOpen(true)}

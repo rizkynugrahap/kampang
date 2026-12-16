@@ -27,6 +27,7 @@ import { LagaAmalView } from './components/LagaAmalView';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { FirestoreStatusBadge } from './components/FirestoreStatusBadge';
 import { CommunityChat } from './components/CommunityChat';
+import { SeasonWrappedLauncher } from './components/SeasonWrappedLauncher';
 import { PlayerAuthProvider } from './contexts/PlayerAuthContext';
 import { PlayerAccountMenu } from './components/PlayerAccountMenu';
 import {
@@ -2533,6 +2534,9 @@ export default function App() {
           onClose={() => setIsBgModalOpen(false)}
         />
       )}
+
+      {/* Season Wrapped reels (auto popup after a season ends + manual open) */}
+      <SeasonWrappedLauncher seasons={seasons} matches={matches} />
     </div>
     </PlayerAuthProvider>
   );
