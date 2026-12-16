@@ -69,11 +69,39 @@ export const WRAPPED_PLAYER_PHOTOS: Record<string, string> = {
   // 'kampas ganda': '/wrapped/players/kampas-ganda.jpg',
 };
 
+export interface WrappedTrack {
+  /** '/wrapped/music/nama-lagu.mp3' or a direct mp3 URL */
+  src: string;
+  /** Shown in the reels as "🎵 title" */
+  title?: string;
+  /** Start from this second (jump straight to the chorus, TikTok style) */
+  start?: number;
+  /** 0..1, default 0.6 */
+  volume?: number;
+}
+
 /**
- * Optional background music (mp3/ogg URL or '/wrapped/bgm.mp3').
- * When set, a speaker toggle appears in the reels.
+ * Background music playlist for the reels.
+ *
+ * How to add songs:
+ *   1. Put the mp3 files in public/wrapped/music/
+ *   2. List them below. One is picked at random each time the reels open,
+ *      then the next one plays when it ends.
+ *
+ * Leave the list empty to use the built-in phonk beat (generated in code).
+ * If a file can't be loaded, the built-in beat plays instead.
+ *
+ * Note: files in public/ can be downloaded by anyone who can open the site.
  */
+export const WRAPPED_MUSIC_TRACKS: WrappedTrack[] = [
+  // { src: '/wrapped/music/lagu-1.mp3', title: 'Judul Lagu - Penyanyi', start: 42 },
+  // { src: '/wrapped/music/lagu-2.mp3', title: 'Judul Lagu 2 - Penyanyi', start: 30 },
+];
+
+/** @deprecated single-file shortcut; prefer WRAPPED_MUSIC_TRACKS */
 export const WRAPPED_MUSIC_URL = '';
+
+if (WRAPPED_MUSIC_URL) WRAPPED_MUSIC_TRACKS.unshift({ src: WRAPPED_MUSIC_URL });
 
 /** How long each slide stays on screen (ms). */
 export const WRAPPED_SLIDE_DURATION_MS = 7000;

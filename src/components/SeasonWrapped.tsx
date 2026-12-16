@@ -27,7 +27,8 @@ import { getPlayerAvatarUrl } from '../constants/playerAvatars';
 import { getHeroIconUrl, getRawHeroIconUrl } from '../constants/mlbbHeroIcons';
 import {
   WRAPPED_DEFAULT_BACKGROUND,
-  WRAPPED_MUSIC_URL,
+  WRAPPED_MUSIC_TRACKS,
+  WrappedTrack,
   WRAPPED_SLIDE_BACKGROUNDS,
   WRAPPED_SLIDE_DURATION_MS,
   WrappedSlideKey,
@@ -36,6 +37,7 @@ import {
 } from '../constants/wrappedAssets';
 import { teamDisplayName } from '../utils/teamLabels';
 import { sfx, SfxName, setSfxEnabled, sfxEnabled } from '../utils/wrappedSfx';
+import { wrappedBeat } from '../utils/wrappedBeat';
 
 // ---------------------------------------------------------------------------
 // Design tokens — loud, neo-brutal, sticker-y
@@ -2086,8 +2088,13 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   const [paused, setPaused] = useState(false);
   const [answered, setAnswered] = useState(false);
   const [soundOn, setSoundOn] = useState(sfxEnabled());
-  const [musicOn, setMusicOn] = useState(() => Boolean(WRAPPED_MUSIC_URL) && sfxEnabled());
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // own songs (playlist) first; built-in phonk beat when none is set or a file fails to load
+  const [trackIdx, setTrackIdx] = useState(() =>
+    WRAPPED_MUSIC_TRACKS.length ? Math.floor(Math.random() * WRAPPED_MUSIC_TRACKS.length) : 0
+  );
+  const [fileFailed, setFileFailed] = useState(false);
+  const track: WrappedTrack | undefined = fileFailed ? undefined : WRAPPED_MUSIC_TRACKS[trackIdx];
 
   const resetProgress = () => {
     progressRef.current = 0;
@@ -2146,7 +2153,14 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   useEffect(() => {
     if (!current || mode.kind === 'picker') return;
     const timers: number[] = [window.setTimeout(() => sfx.whoosh(), 0)];
-    (current.sound || []).forEach((s) => timers.push(window.setTimeout(() => sfx[s.name](), s.at)));
+    (current.sound || []).forEach((s) =>
+      timers.push(
+        window.setTimeout(() => {
+          if (s.name === 'boom' && soundOnRef.current) wrappedBeat.duck(1);
+          sfx[s.name]();
+        }, s.at)
+      )
+    );
     return () => timers.forEach((t) => clearTimeout(t));
   }, [current, mode.kind]);
 
@@ -2175,13 +2189,35 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     };
   }, []);
 
-  // background music
+  // background music: own playlist if configured, otherwise the built-in phonk beat
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
   useEffect(() => {
     const a = audioRef.current;
-    if (!a) return;
-    if (!musicOn) a.pause();
-    else a.play().catch(() => setMusicOn(false));
-  }, [musicOn]);
+    if (track) {
+      wrappedBeat.stop();
+      if (!a) return;
+      if (soundOn) a.play().catch(() => undefined);
+      else a.pause();
+    } else {
+      if (soundOn) wrappedBeat.start();
+      else wrappedBeat.stop();
+    }
+  }, [soundOn, track]);
+  useEffect(() => () => wrappedBeat.stop(), []);
+  const unlockAudio = () => {
+    wrappedBeat.resume();
+    const a = audioRef.current;
+    if (a && track && soundOnRef.current && a.paused) a.play().catch(() => undefined);
+  };
+  const nextTrack = () => {
+    if (WRAPPED_MUSIC_TRACKS.length > 1) setTrackIdx((i) => (i + 1) % WRAPPED_MUSIC_TRACKS.length);
+    else if (audioRef.current) {
+      audioRef.current.currentTime = track?.start || 0;
+      void audioRef.current.play().catch(() => undefined);
+    }
+  };
+  const nowPlaying = track ? track.title || track.src.split('/').pop() : 'Laga Amal Phonk (original)';
 
   // tap / hold
   const pressRef = useRef<{ t: number; x: number; w: number } | null>(null);
@@ -2245,8 +2281,23 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   const btn = `cursor-pointer rounded-full p-1.5 ${hudInk} ${light ? 'hover:bg-black/10' : 'hover:bg-white/15'}`;
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 backdrop-blur-sm">
-      {WRAPPED_MUSIC_URL && <audio ref={audioRef} src={WRAPPED_MUSIC_URL} loop preload="auto" />}
+    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 backdrop-blur-sm" onPointerDownCapture={unlockAudio}>
+      {track && (
+        <audio
+          key={track.src}
+          ref={audioRef}
+          src={track.src}
+          preload="auto"
+          autoPlay={soundOn}
+          onLoadedMetadata={(e) => {
+            const a = e.currentTarget;
+            a.volume = track.volume ?? 0.6;
+            if (track.start) a.currentTime = track.start;
+          }}
+          onEnded={nextTrack}
+          onError={() => setFileFailed(true)}
+        />
+      )}
 
       {mode.kind !== 'picker' && (
         <>
@@ -2357,7 +2408,9 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
                 <div className="text-[12px] font-bold">
                   {mode.kind === 'player' ? `${mode.name} wrapped` : `Laga Amal ${seasonData.seasonLabel} Wrapped`}
                 </div>
-                <div className="text-[10px] opacity-60">{locked ? 'jawab dulu baru lanjut 👆' : seasonData.dateStr}</div>
+                <div className="max-w-[150px] truncate text-[10px] opacity-70">
+                  {locked ? 'jawab dulu baru lanjut 👆' : soundOn ? `🎵 ${nowPlaying}` : seasonData.dateStr}
+                </div>
               </div>
             </div>
             <div className="flex items-center">
@@ -2371,7 +2424,6 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
                   const on = !soundOn;
                   setSoundOn(on);
                   setSfxEnabled(on);
-                  if (WRAPPED_MUSIC_URL) setMusicOn(on);
                 }}
                 className={btn}
                 aria-label={soundOn ? 'Matikan suara' : 'Nyalakan suara'}
