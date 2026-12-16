@@ -21,8 +21,7 @@ export interface WrappedAward extends WrappedPlayerRef {
   /** Hero most associated with this award (used for backgrounds / icons). */
   hero?: string;
   /** Short line lifted from the AI commentator of a relevant match. */
-  quote?: string;
-  quoteMatch?: number;
+  quote?: WrappedQuote;
 }
 
 export interface WrappedBestGame extends WrappedPlayerRef {
@@ -32,7 +31,7 @@ export interface WrappedBestGame extends WrappedPlayerRef {
   won: boolean;
   matchNumber: number;
   date: string;
-  quote?: string;
+  quote?: WrappedQuote;
 }
 
 export interface WrappedHeroStat {
@@ -60,10 +59,19 @@ export interface WrappedStanding extends WrappedPlayerRef {
 }
 
 export interface WrappedQuote {
+  /** Punchline only, already trimmed. */
   text: string;
   matchNumber: number;
   date: string;
+  /** 1..5 chili rating */
+  heat: number;
+  about?: string;
+  hero?: string;
+  /** Line's tone doesn't match the award (e.g. a roast on the MVP slide). */
+  twist?: boolean;
 }
+
+export type QuoteTone = 'praise' | 'roast' | 'any';
 
 export interface SeasonWrappedData {
   seasonId: string;
@@ -93,8 +101,31 @@ export interface SeasonWrappedData {
   topHeroes: WrappedHeroStat[];
   metaHero?: WrappedHeroStat;
   quoteOfSeason?: WrappedQuote;
+  hotTakes: WrappedQuote[];
   podium: WrappedStanding[];
   minMatchesForRates: number;
+  /** Every player's "aura points", highest first. */
+  auraBoard: WrappedAuraEntry[];
+  /** Meme tier list (S..D) by aura per match. */
+  tierList: { tier: WrappedTier; players: WrappedAuraEntry[] }[];
+  /** 3 names (shuffled, answer included) for the "tebak dulu" poll. */
+  mvpQuiz?: string[];
+  coklatQuiz?: string[];
+}
+
+export type WrappedTier = 'S' | 'A' | 'B' | 'C' | 'D';
+
+export interface WrappedAuraEntry extends WrappedPlayerRef {
+  aura: number;
+  auraPerMatch: number;
+  matches: number;
+}
+
+export interface WrappedMonth {
+  label: string; // "Okt 2026"
+  matches: number;
+  wins: number;
+  winRate: number;
 }
 
 export interface PlayerWrappedData extends WrappedPlayerRef {
@@ -119,6 +150,13 @@ export interface PlayerWrappedData extends WrappedPlayerRef {
   quote?: WrappedQuote;
   persona: { title: string; description: string };
   percentileMatches: number; // "lebih rajin dari X% pemain"
+  aura: number;
+  auraRank: number;
+  bestMonth?: WrappedMonth;
+  worstMonth?: WrappedMonth;
+  worstStreak: number;
+  greenFlags: string[];
+  redFlags: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -197,57 +235,226 @@ function clampQuote(s: string, max = 220): string {
   return s.slice(0, max).replace(/\s+\S*$/, '') + '…';
 }
 
+// ---------------------------------------------------------------------------
+// Caster quote picker: only the funny / savage bits survive
+// ---------------------------------------------------------------------------
+
+/** Words that make a caster line worth showing, with their "heat". */
+export const SPICE: [string, number][] = [
+  ['istighfar', 4], ['badut', 4], ['pabrik coklat', 4], ['atm berjalan', 4], ['rendem beras', 4],
+  ['direndem', 3], ['kacamata', 3], ['buta map', 3], ['donatur', 3], ['sedekah', 3], ['skoliosis', 3],
+  ['gak ada obat', 3], ['ga ada obat', 3], ['juru selamat', 3], ['kesurupan', 3], ['kocar-kacir', 3],
+  ['plot twist', 3], ['penebusan dosa', 3], ['tobat', 2], ['karung', 2], ['beras', 2], ['semen', 2],
+  ['minion', 2], ['beban', 2], ['gendong', 2], ['sirkus', 2], ['belut', 2], ['pedes', 2], ['ngelag', 2],
+  ['dermawan', 2], ['kuliah umum', 2], ['dipinjam orang', 2], ['cosplay', 2], ['flicker', 2], ['culik', 1],
+  ['coklat', 1], ['monster', 1], ['dewa', 1], ['tulang punggung', 1], ['pembantaian', 2], ['ampun', 1],
+  ['nyodorin leher', 3], ['dieksekusi', 2], ['panik', 1], ['nyumbang nyawa', 3], ['langganan', 2],
+  ['retak', 2], ['kayak', 1], ['bro', 1], ['woy', 1], ['buset', 1], ['tolong lah', 2],
+];
+
+/** Stiff, template-y phrases that read like a news report, not a caster. */
+const BORING: string[] = [
+  'tampil gemilang', 'pantas menyandang', 'kontribusi solid', 'laga yang sengit', 'harus rela menelan',
+  'keluar sebagai pemenang', 'cukup rapat', 'laning bersih', 'rotasi disiplin', 'gagal berkontribusi',
+  'pantas dapet medali', 'surat apresiasi', 'apresiasi sampingan', 'skor fantastis', 'main disiplin',
+];
+
+const PRAISE_WORDS = [
+  'monster', 'dewa', 'belut', 'pedes', 'tulang punggung', 'gak ada obat', 'ga ada obat', 'gendong',
+  'kesurupan', 'kuliah umum', 'langganan bawa piala', 'langganan mvp', 'penebusan', 'tobat', 'plot twist',
+  'ngamuk', 'carry', 'respect', 'buyar panik', 'mikir dua kali', 'pembantaian', 'penguasa',
+];
+const ROAST_WORDS = [
+  'coklat', 'badut', 'istighfar', 'atm', 'rendem', 'kacamata', 'buta map', 'donatur', 'sedekah',
+  'minion', 'semen', 'beban', 'ngelag', 'cosplay', 'culik', 'nyumbang nyawa', 'nyodorin leher', 'dermawan',
+  'juru selamat', 'kronis', 'tangannya lagi dipinjam', 'kocar-kacir',
+];
+
+function toneOf(text: string): { praise: number; roast: number } {
+  const low = text.toLowerCase();
+  return {
+    praise: PRAISE_WORDS.filter((w) => low.includes(w)).length,
+    roast: ROAST_WORDS.filter((w) => low.includes(w)).length,
+  };
+}
+
+/** Removes "(skor 3.1)" style noise from caster lines. */
+function tidy(text: string): string {
+  return text
+    .replace(/\s*\(skor [\d.,]+\)/gi, '')
+    .replace(/\s+([.,!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function spiceScore(text: string): number {
+  const low = text.toLowerCase();
+  let sc = 0;
+  for (const [w, h] of SPICE) if (low.includes(w)) sc += h;
+  for (const w of BORING) if (low.includes(w)) sc -= 3;
+  if (/[!?]/.test(text)) sc += 1;
+  if (text.length > 200) sc -= 2;
+  if (/^(orang ini|dia |nah |terus )/i.test(text.trim())) sc -= 1;
+  return sc;
+}
+
+/** Trim a line down to its funniest clause(s), max ~150 chars. */
+export function punchlineOf(text: string, max = 150): string {
+  const clean = tidy(text.replace(/\s+/g, ' '));
+  if (clean.length <= max) return clean;
+  const parts = clean.split(/(?<=[,;!?—])\s+|\s+—\s+/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length <= 1) return clampQuote(clean, max);
+  // grow a window around the spiciest clause
+  let bestI = 0;
+  parts.forEach((pt, i) => {
+    if (spiceScore(pt) > spiceScore(parts[bestI])) bestI = i;
+  });
+  let lo = bestI;
+  let hi = bestI;
+  const len = () => parts.slice(lo, hi + 1).join(' ').length;
+  while (true) {
+    const canHi = hi + 1 < parts.length && len() + parts[hi + 1].length + 1 <= max;
+    const canLo = lo > 0 && len() + parts[lo - 1].length + 1 <= max;
+    if (canHi) hi += 1;
+    else if (canLo) lo -= 1;
+    else break;
+  }
+  let out = parts.slice(lo, hi + 1).join(' ');
+  out = out.replace(/[,;]$/, '');
+  if (lo > 0) out = '…' + out.charAt(0).toLowerCase() + out.slice(1);
+  if (!/[.!?…]$/.test(out)) out += '…';
+  return clampQuote(out, max + 10);
+}
+
+const HEAT_MIN = 3;
+
+function rosterNames(m: Match): string[] {
+  return [...(m.pohon || []), ...(m.lobby || [])].map((p) => norm(p.player_name)).filter(Boolean);
+}
+
+interface QuoteCandidate {
+  q: WrappedQuote;
+  score: number;
+}
+
 /**
- * Finds the best sentence about `playerName` in the AI commentary.
- * Preference goes to sentences that also mention one of `keywords`.
+ * Best savage line about `playerName`. A sentence naming the player can be
+ * paired with the very next sentence when that one is still about them
+ * (no other player named), because that's where the caster's punchline
+ * usually lives ("Rotasinya licin kayak belut…"). Returns nothing rather
+ * than a dull, template-sounding line.
  */
 function findQuote(
   matches: Match[],
   playerName: string,
   keywords: string[] = [],
   filter?: (m: Match) => boolean,
-  exclude?: Set<string>
+  exclude?: Set<string>,
+  tone: QuoteTone = 'any'
 ): WrappedQuote | undefined {
   const name = norm(playerName);
   if (!name) return undefined;
-  let fallback: WrappedQuote | undefined;
-  // newest first: commentary of late-season matches tends to carry streak context
-  for (const m of [...matches].reverse()) {
+  let best: QuoteCandidate | undefined;
+  let bestSources: string[] = [];
+  for (const m of matches) {
     if (!m.ai_analysis || (filter && !filter(m))) continue;
-    for (const sentence of splitSentences(m.ai_analysis)) {
-      const low = sentence.toLowerCase();
-      if (!low.includes(name)) continue;
-      if (exclude?.has(clampQuote(sentence).toLowerCase())) continue;
-      const q = { text: clampQuote(sentence), matchNumber: matchNo(m), date: m.date };
-      if (keywords.length === 0 || keywords.some((k) => low.includes(k))) return q;
-      if (!fallback) fallback = q;
-    }
+    const others = rosterNames(m).filter((n) => n !== name);
+    const me = [...(m.pohon || []), ...(m.lobby || [])].find((p) => norm(p.player_name) === name);
+    const sentences = splitSentences(m.ai_analysis);
+    sentences.forEach((sentence, i) => {
+      if (!sentence.toLowerCase().includes(name)) return;
+      const nextS = sentences[i + 1];
+      const nextIsMine = nextS && !others.some((o) => nextS.toLowerCase().includes(o)) && !/^(di sisi lain|di kubu|nah sekarang|kubu)/i.test(nextS);
+      const options = [sentence];
+      if (nextIsMine) options.push(nextS, `${sentence} ${nextS}`);
+      for (const opt of options) {
+        const low = opt.toLowerCase();
+        const heat = spiceScore(opt);
+        if (heat < HEAT_MIN) continue;
+        const srcs = opt === sentence ? [sentence] : opt === nextS ? [nextS] : [sentence, nextS!];
+        if (srcs.some((x) => exclude?.has(x.toLowerCase()))) continue;
+        const text = punchlineOf(opt);
+        if (exclude?.has(text.toLowerCase())) continue;
+        let score = heat;
+        if (keywords.some((k) => low.includes(k))) score += 2;
+        const t = toneOf(opt);
+        let twist = false;
+        if (tone === 'praise') {
+          if (t.praise > t.roast) score += 10;
+          else twist = true;
+        } else if (tone === 'roast') {
+          if (t.roast > t.praise) score += 10;
+          else twist = true;
+        }
+        score += (matchNo(m) % 5) / 100; // stable tie-break
+        if (!best || score > best.score) {
+          bestSources = srcs;
+          best = {
+            score,
+            q: { text, matchNumber: matchNo(m), date: m.date, heat: Math.min(5, Math.max(1, Math.round(heat / 2))), about: playerName, hero: me?.hero_name, twist: twist || undefined },
+          };
+        }
+      }
+    });
   }
-  return fallback;
+  if (best) {
+    exclude?.add(best.q.text.toLowerCase());
+    bestSources.forEach((x) => exclude?.add(x.toLowerCase()));
+  }
+  return best?.q;
 }
 
-const SPICY_WORDS = [
-  'coklat', 'badut', 'istighfar', 'semen', 'beban', 'minion', 'sedekah', 'atm',
-  'rendem', 'beras', 'kacamata', 'donatur', 'karung', 'gendong', 'sirkus', 'buta map',
-];
-
-function pickQuoteOfSeason(matches: Match[]): WrappedQuote | undefined {
-  let best: { q: WrappedQuote; score: number } | undefined;
+function pickQuoteOfSeason(matches: Match[], exclude?: Set<string>): WrappedQuote | undefined {
+  let best: QuoteCandidate | undefined;
+  let bestSentence = '';
   for (const m of matches) {
     if (!m.ai_analysis) continue;
     for (const sentence of splitSentences(m.ai_analysis)) {
-      const low = sentence.toLowerCase();
-      const spice = SPICY_WORDS.reduce((acc, w) => acc + (low.includes(w) ? 1 : 0), 0);
-      if (spice === 0) continue;
-      const lenPenalty = sentence.length > 230 ? 1 : 0;
-      // deterministic tie-break so the same quote shows on every device
-      const score = spice * 10 - lenPenalty * 5 + (matchNo(m) % 7) / 10;
+      const score = spiceScore(sentence) + (matchNo(m) % 7) / 100;
+      if (score < HEAT_MIN + 2) continue;
+      const text = punchlineOf(sentence, 170);
+      if (exclude?.has(text.toLowerCase()) || exclude?.has(sentence.toLowerCase())) continue;
       if (!best || score > best.score) {
-        best = { q: { text: clampQuote(sentence, 240), matchNumber: matchNo(m), date: m.date }, score };
+        best = { score, q: { text, matchNumber: matchNo(m), date: m.date, heat: Math.min(5, Math.round(score / 2)) } };
+        bestSentence = sentence;
       }
     }
   }
+  if (bestSentence) exclude?.add(bestSentence.toLowerCase());
   return best?.q;
+}
+
+/** Top N savage lines of the whole season (for the "best of caster" slide). */
+function pickHotTakes(matches: Match[], n: number, exclude: Set<string>): WrappedQuote[] {
+  const all: QuoteCandidate[] = [];
+  for (const m of matches) {
+    if (!m.ai_analysis) continue;
+    for (const sentence of splitSentences(m.ai_analysis)) {
+      const score = spiceScore(sentence);
+      if (score < HEAT_MIN + 1) continue;
+      if (exclude.has(sentence.toLowerCase())) continue;
+      const text = punchlineOf(sentence, 120);
+      all.push({ score: score + (matchNo(m) % 7) / 100, q: { text, matchNumber: matchNo(m), date: m.date, heat: Math.min(5, Math.round(score / 2)) } });
+    }
+  }
+  all.sort((a, b) => b.score - a.score);
+  const out: WrappedQuote[] = [];
+  const seenStarts = new Set<string>();
+  for (const c of all) {
+    const key = c.q.text.toLowerCase();
+    const start = key
+      .replace(/tim (kiri|kanan|pohon|lobby)/g, 'tim')
+      .replace(/[^a-z ]/g, '')
+      .split(' ')
+      .slice(0, 5)
+      .join(' ');
+    if (exclude.has(key) || seenStarts.has(start)) continue;
+    seenStarts.add(start);
+    exclude.add(key);
+    out.push(c.q);
+    if (out.length >= n) break;
+  }
+  return out;
 }
 
 interface PlayerAgg {
@@ -258,7 +465,7 @@ interface PlayerAgg {
   scored: number;
   medals: Record<Medal, number>;
   heroes: Record<string, { games: number; wins: number; mvps: number }>;
-  seq: { won: boolean; medal: Medal; matchNumber: number }[];
+  seq: { won: boolean; medal: Medal; matchNumber: number; month: string }[];
 }
 
 function newAgg(name: string): PlayerAgg {
@@ -299,10 +506,55 @@ function aggregate(matches: Match[]): Map<string, PlayerAgg> {
         if (won) a.heroes[hero].wins += 1;
         if (p.medal === 'MVP') a.heroes[hero].mvps += 1;
       }
-      a.seq.push({ won, medal: p.medal, matchNumber: matchNo(m) });
+      a.seq.push({ won, medal: p.medal, matchNumber: matchNo(m), month: monthKey(m.date) });
     }
   }
   return map;
+}
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+function monthKey(date?: string): string {
+  const d = parseIndoDate(date);
+  return d ? `${MONTH_LABELS[d.getMonth()]} ${d.getFullYear()}` : '';
+}
+
+/**
+ * "Aura points": MVP +100, Gold +40, Silver +10, Coklat -150,
+ * every win +15, every loss -10. Pure meme maths.
+ */
+function auraOf(a: PlayerAgg): number {
+  return (
+    a.medals.MVP * 100 +
+    a.medals.Gold * 40 +
+    a.medals.Silver * 10 -
+    a.medals.Coklat * 150 +
+    a.wins * 15 -
+    (a.matches - a.wins) * 10
+  );
+}
+
+/** Deterministic shuffle so every device shows the same poll order. */
+function seededShuffle<T>(items: T[], seed: number): T[] {
+  const out = [...items];
+  let x = seed || 7;
+  for (let i = out.length - 1; i > 0; i--) {
+    x = (x * 9301 + 49297) % 233280;
+    const j = Math.floor((x / 233280) * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function quizFor(aggs: PlayerAgg[], winner: string | undefined, score: (a: PlayerAgg) => number, seed: number) {
+  if (!winner) return undefined;
+  const decoys = aggs
+    .filter((a) => norm(a.name) !== norm(winner))
+    .sort((a, b) => score(b) - score(a))
+    .slice(0, 2)
+    .map((a) => a.name);
+  if (decoys.length < 2) return undefined;
+  return seededShuffle([winner, ...decoys], seed);
 }
 
 const topHeroOf = (a: PlayerAgg) =>
@@ -399,12 +651,12 @@ export function buildSeasonWrapped(
 
   if (bestGame) {
     const bg = bestGame;
-    bestGame.quote = findQuote(matches, bg.name, ['mvp', 'skor', 'monster', 'dewa'], (m) => matchNo(m) === bg.matchNumber)?.text;
+    bestGame.quote = findQuote(matches, bg.name, ['monster', 'dewa', 'belut', 'pedes'], (m) => matchNo(m) === bg.matchNumber);
   }
 
   // Each award gets its own AI line instead of repeating the same sentence
   const usedQuotes = new Set<string>();
-  if (bestGame?.quote) usedQuotes.add(bestGame.quote.toLowerCase());
+  if (bestGame?.quote) usedQuotes.add(bestGame.quote.text.toLowerCase());
 
   const busiest = Object.entries(dayCount).sort((a, b) => b[1] - a[1])[0];
 
@@ -412,18 +664,17 @@ export function buildSeasonWrapped(
     a: PlayerAgg | undefined,
     value: number,
     detail: string,
-    quoteKeywords: string[] = []
+    quoteKeywords: string[] = [],
+    tone: QuoteTone = 'praise'
   ): WrappedAward | undefined => {
     if (!a) return undefined;
-    const q = findQuote(matches, a.name, quoteKeywords, undefined, usedQuotes);
-    if (q) usedQuotes.add(q.text.toLowerCase());
+    const q = findQuote(matches, a.name, quoteKeywords, undefined, usedQuotes, tone);
     return {
       ...ref(a.name),
       value,
       detail,
       hero: topHeroOf(a),
-      quote: q?.text,
-      quoteMatch: q?.matchNumber,
+      quote: q,
     };
   };
 
@@ -496,7 +747,29 @@ export function buildSeasonWrapped(
   const ws = winStreakA ? longestStreak(winStreakA.seq, true) : undefined;
   const ls = loseStreakA ? longestStreak(loseStreakA.seq, false) : undefined;
 
-  return {
+  const auraBoard: WrappedAuraEntry[] = aggs
+    .map((a) => ({
+      ...ref(a.name),
+      aura: auraOf(a),
+      auraPerMatch: a.matches ? Math.round(auraOf(a) / a.matches) : 0,
+      matches: a.matches,
+    }))
+    .sort((a, b) => b.aura - a.aura);
+
+  const tierPool = auraBoard
+    .filter((p) => p.matches >= Math.max(3, Math.round(minMatches / 2)))
+    .sort((a, b) => b.auraPerMatch - a.auraPerMatch);
+  const cuts: [WrappedTier, number][] = [['S', 0.15], ['A', 0.4], ['B', 0.65], ['C', 0.85], ['D', 1]];
+  const tierList = cuts.map(([tier]) => ({ tier, players: [] as WrappedAuraEntry[] }));
+  tierPool.forEach((p, i) => {
+    const pos = (i + 0.5) / tierPool.length;
+    const t = cuts.findIndex(([, c]) => pos <= c);
+    tierList[t === -1 ? 4 : t].players.push(p);
+  });
+
+  const seed = Number(num) || totalMatches;
+
+  const result: SeasonWrappedData = {
     seasonId: season.id,
     seasonLabel: num ? `S${num}` : season.title,
     seasonNumber: num,
@@ -516,14 +789,14 @@ export function buildSeasonWrapped(
     sultanScore: award(sultanA, round2(sultanA ? avg(sultanA) : 0), `rata-rata dari ${sultanA?.matches ?? 0} match`, ['skor']),
     winRateKing: award(wrA, round1(wrA ? wr(wrA) : 0), `${wrA?.wins ?? 0} menang dari ${wrA?.matches ?? 0} match`, ['menang', 'mvp']),
     rajaCoklat: coklatA && coklatA.medals.Coklat > 0
-      ? award(coklatA, coklatA.medals.Coklat, `medali Coklat dari ${coklatA.matches} match`, ['coklat'])
+      ? award(coklatA, coklatA.medals.Coklat, `medali Coklat dari ${coklatA.matches} match`, ['coklat'], 'roast')
       : undefined,
-    siPalingHadir: award(hadirA, hadirA?.matches ?? 0, `dari ${totalMatches} match season ini`),
+    siPalingHadir: award(hadirA, hadirA?.matches ?? 0, `dari ${totalMatches} match season ini`, [], 'any'),
     winStreak: winStreakA && ws && ws.best >= 2
       ? award(winStreakA, ws.best, `menang beruntun, berakhir di match #${ws.endAt}`, ['berturut', 'langganan', 'mvp'])
       : undefined,
     loseStreak: loseStreakA && ls && ls.best >= 2
-      ? award(loseStreakA, ls.best, `kalah beruntun, berakhir di match #${ls.endAt}`, ['coklat', 'kalah'])
+      ? award(loseStreakA, ls.best, `kalah beruntun, berakhir di match #${ls.endAt}`, ['coklat', 'kalah'], 'roast')
       : undefined,
     siPalingTobat: tobatA && tobatCount(tobatA) > 0
       ? award(tobatA, tobatCount(tobatA), 'kali habis Coklat langsung MVP', ['tobat', 'plot twist', 'penebusan'])
@@ -539,10 +812,19 @@ export function buildSeasonWrapped(
     duoMaut,
     topHeroes,
     metaHero,
-    quoteOfSeason: pickQuoteOfSeason(matches),
+    hotTakes: [],
     podium,
     minMatchesForRates: minMatches,
+    auraBoard,
+    tierList,
+    mvpQuiz: mvpA && mvpA.medals.MVP > 0 ? quizFor(aggs, mvpA.name, (a) => a.medals.MVP, seed) : undefined,
+    coklatQuiz: coklatA && coklatA.medals.Coklat > 0 ? quizFor(aggs, coklatA.name, (a) => a.medals.Coklat, seed + 3) : undefined,
   };
+  // season-wide lines are picked last so every award keeps its own best line
+  result.quoteOfSeason = pickQuoteOfSeason(matches, usedQuotes);
+  if (result.quoteOfSeason) usedQuotes.add(result.quoteOfSeason.text.toLowerCase());
+  result.hotTakes = pickHotTakes(matches, 3, usedQuotes);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -559,14 +841,14 @@ function personaFor(p: {
 }): { title: string; description: string } {
   const mvpRate = p.matches ? p.medals.MVP / p.matches : 0;
   const coklatRate = p.matches ? p.medals.Coklat / p.matches : 0;
-  if (mvpRate >= 0.3) return { title: 'Sang Tulang Punggung', description: 'Tim lu kalau gak ada lu, kayak Lord tanpa buff. Kerjaan lu tiap match: gendong.' };
-  if (coklatRate >= 0.2) return { title: 'Donatur Gold Musuh', description: 'Dermawan banget. Musuh beli item mahal pakai gold sumbangan lu.' };
-  if (p.winRate >= 60) return { title: 'Jimat Kemenangan', description: 'Gak selalu paling sakit, tapi tim yang ada lu di dalamnya kok menang terus.' };
-  if (p.topShare >= 0.5) return { title: 'Setia Sampai Mati', description: 'Satu hero, satu cinta. Meta boleh berubah, pilihan lu enggak.' };
-  if (p.uniqueHeroes >= 12) return { title: 'Hero Pool Samudra', description: 'Hari ini Tank, besok Mage, lusa Marksman. Lu main semua role kayak ganti baju.' };
-  if (p.avgScore >= 8) return { title: 'Konsisten Jago', description: 'Skornya stabil di atas rata-rata. Jarang heboh, tapi jarang juga jadi beban.' };
-  if (p.winRate < 40) return { title: 'Pejuang Tak Kenal Lelah', description: 'Kalah? Sering. Kapok? Enggak. Respect buat mentalnya.' };
-  return { title: 'Warga Teladan Land of Dawn', description: 'Hadir, main, ketawa. Kadang gendong, kadang digendong. Begitulah hidup.' };
+  if (mvpRate >= 0.3) return { title: 'Main Character 👑', description: 'Tim lu tanpa lu = NPC semua. Kerjaan lu tiap match: gendong. Aura lu gak masuk akal.' };
+  if (coklatRate >= 0.2) return { title: 'Donatur Gold Musuh 🍫', description: 'Dermawan banget bestie. Musuh beli Blade of Despair pakai gold sumbangan lu. Pahala sih.' };
+  if (p.winRate >= 60) return { title: 'Jimat Hoki 🍀', description: 'Gak selalu paling sakit, tapi tiap ada lu di tim, kok menang terus? It\'s giving lucky charm.' };
+  if (p.topShare >= 0.5) return { title: 'Setia Sampai Mati 💍', description: 'Satu hero, satu cinta. Meta ganti, patch ganti, lu tetep di situ. Green flag atau red flag? Lu yang tau.' };
+  if (p.uniqueHeroes >= 12) return { title: 'Hero Pool Samudra 🌊', description: 'Hari ini Tank, besok Mage, lusa Marksman. Lu gonta-ganti hero kayak ganti PP WA.' };
+  if (p.avgScore >= 8) return { title: 'Silent Killer 🥷', description: 'Gak banyak bacot di chat, tapi skornya stabil di atas rata-rata. Low-key jago.' };
+  if (p.winRate < 40) return { title: 'Mental Baja 🛡️', description: 'Kalah? Sering. Kapok? Gak kenal. Delulu tapi konsisten, dan itu valid.' };
+  return { title: 'Warga Teladan Land of Dawn 🫶', description: 'Hadir, main, ketawa. Kadang gendong, kadang digendong. Hidup memang begitu, bestie.' };
 }
 
 export function buildPlayerWrapped(
@@ -630,9 +912,10 @@ export function buildPlayerWrapped(
     }
   }
 
+  const usedQuotes = new Set<string>();
   if (best) {
     const b = best;
-    best.quote = findQuote(matches, me.name, [], (m) => matchNo(m) === b.matchNumber)?.text;
+    best.quote = findQuote(matches, me.name, [], (m) => matchNo(m) === b.matchNumber, usedQuotes);
   }
 
   const minTogether = Math.max(3, Math.round(me.matches * 0.15));
@@ -651,8 +934,47 @@ export function buildPlayerWrapped(
   const topShare = heroList[0] ? heroList[0].games / me.matches : 0;
 
   const quote =
-    findQuote(matches, me.name, ['coklat', 'mvp', 'badut', 'monster', 'gendong', 'beban']) ||
-    findQuote(matches, me.name);
+    findQuote(matches, me.name, ['coklat', 'mvp', 'badut', 'monster', 'gendong', 'beban'], undefined, usedQuotes);
+
+  const auraSorted = [...aggMap.values()].sort((a, b) => auraOf(b) - auraOf(a));
+  const auraRank = auraSorted.findIndex((a) => norm(a.name) === key) + 1;
+
+  const months: Record<string, WrappedMonth> = {};
+  for (const s of me.seq) {
+    if (!s.month) continue;
+    const mo = (months[s.month] = months[s.month] || { label: s.month, matches: 0, wins: 0, winRate: 0 });
+    mo.matches += 1;
+    if (s.won) mo.wins += 1;
+  }
+  const monthList = Object.values(months).filter((m) => m.matches >= 3);
+  monthList.forEach((m) => (m.winRate = round1((m.wins / m.matches) * 100)));
+  const bestMonth = argMax(monthList, (m) => m.winRate, (m) => m.matches);
+  const worstMonthRaw = argMax(monthList, (m) => -m.winRate, (m) => m.matches);
+  const worstMonth = worstMonthRaw && bestMonth && worstMonthRaw.label !== bestMonth.label ? worstMonthRaw : undefined;
+
+  const bestStreak = longestStreak(me.seq, true).best;
+  const worstStreak = longestStreak(me.seq, false).best;
+  const percentileMatches = ranking.length > 1 ? Math.round((fewerMatches / (ranking.length - 1)) * 100) : 100;
+  const nemesisName = nemesisRaw && nemesisRaw.losses > nemesisRaw.wins ? nemesisRaw.name : undefined;
+
+  const green: string[] = [];
+  const red: string[] = [];
+  if (me.medals.MVP >= 5) green.push(`${me.medals.MVP}x MVP. Aura-nya kebangetan ✨`);
+  if (winRate >= 55) green.push(`WR ${winRate}%. Bawa hoki ke tim, no cap`);
+  if (me.medals.Coklat === 0) green.push('Gak pernah makan Coklat. Clean girl/boy era 🧼');
+  if (bestStreak >= 4) green.push(`Pernah ${bestStreak}x win streak. Lagi on fire 🔥`);
+  if (avgScore >= 8) green.push(`Rata-rata skor ${avgScore}. Konsisten parah`);
+  if (percentileMatches >= 70) green.push('Rajin hadir, gak pernah ghosting mabar');
+  if (heroList.length >= 10) green.push(`Bisa ${heroList.length} hero. Fleksibel kayak jadwal kuliah`);
+  if (me.medals.Coklat >= 3) red.push(`${me.medals.Coklat}x makan Coklat. Diet dulu bestie 🍫`);
+  if (worstStreak >= 4) red.push(`Pernah kalah ${worstStreak}x beruntun 💀`);
+  if (winRate < 45) red.push(`WR ${winRate}%... yang penting happy kan?`);
+  if (topShare >= 0.35 && heroList[0]) red.push(`Pick ${heroList[0].hero} terus. Lawan udah hafal combo lu`);
+  if (worst && worst.score > 0 && worst.score < 4) red.push(`Pernah dapet skor ${worst.score}. Itu skor apa suhu AC? 🥶`);
+  if (nemesisName) red.push(`Selalu kalah kalau ketemu ${nemesisName}. Trauma?`);
+  if (percentileMatches < 30) red.push('Jarang nongol. Kayak sinyal di basement');
+  if (green.length === 0) green.push('Masih mau mabar bareng. Itu aja udah green flag 🫶');
+  if (red.length === 0) red.push('Gak ada red flag. Justru itu mencurigakan 🤨');
 
   return {
     name: me.name,
@@ -671,7 +993,7 @@ export function buildPlayerWrapped(
     uniqueHeroes: heroList.length,
     bestGame: best,
     worstGame: worst && best && worst.matchNumber !== best.matchNumber ? worst : undefined,
-    bestStreak: longestStreak(me.seq, true).best,
+    bestStreak,
     bestPartner: bestPartnerRaw
       ? { ...bestPartnerRaw, winRate: round1((bestPartnerRaw.wins / bestPartnerRaw.games) * 100) }
       : undefined,
@@ -683,7 +1005,14 @@ export function buildPlayerWrapped(
       : undefined,
     quote,
     persona: personaFor({ matches: me.matches, winRate, avgScore, medals: me.medals, uniqueHeroes: heroList.length, topShare }),
-    percentileMatches: ranking.length > 1 ? Math.round((fewerMatches / (ranking.length - 1)) * 100) : 100,
+    percentileMatches,
+    aura: auraOf(me),
+    auraRank,
+    bestMonth,
+    worstMonth,
+    worstStreak,
+    greenFlags: green.slice(0, 3),
+    redFlags: red.slice(0, 3),
   };
 }
 
