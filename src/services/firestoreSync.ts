@@ -222,6 +222,31 @@ export async function syncActiveSeasonToFirestore(seasonId: string): Promise<voi
   await setDoc(metaRef('active_season'), { seasonId, updatedAt: new Date().toISOString() });
 }
 
+// ----------------- SEASON WRAPPED MUSIC (YouTube links) -----------------
+
+export interface WrappedMusicSettings {
+  youtubeLinks: string[];
+  updatedAt?: string;
+}
+
+export function subscribeToWrappedMusic(callback: (links: string[]) => void): Unsubscribe {
+  return onSnapshot(
+    metaRef('wrapped_music'),
+    (snap) => {
+      const links = snap.exists() ? (snap.data() as Partial<WrappedMusicSettings>).youtubeLinks : undefined;
+      callback(Array.isArray(links) ? links.filter((l) => typeof l === 'string') : []);
+    },
+    (err) => {
+      console.warn('Firestore wrapped music subscription error:', err);
+      callback([]);
+    }
+  );
+}
+
+export async function syncWrappedMusicToFirestore(youtubeLinks: string[]): Promise<void> {
+  await setDoc(metaRef('wrapped_music'), { youtubeLinks, updatedAt: new Date().toISOString() });
+}
+
 // ----------------- WRITE & MUTATION METHODS -----------------
 
 export async function syncPlayerToFirestore(player: Player): Promise<void> {

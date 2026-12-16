@@ -6,6 +6,7 @@ import { usePlayerAuth } from '../contexts/PlayerAuthContext';
 import { filterMatchesForSeason, parseSeasonEndDate, seasonNumberOf } from '../utils/seasonWrapped';
 import { WRAPPED_AUTO_POPUP_DAYS } from '../constants/wrappedAssets';
 import { safeGetItem, safeSetItem } from '../utils/storage';
+import { subscribeToWrappedMusic } from '../services/firestoreSync';
 
 /** Fire this from anywhere to open the Wrapped reels. */
 export const OPEN_WRAPPED_EVENT = 'pantos-open-wrapped';
@@ -32,6 +33,8 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
   const { session } = usePlayerAuth();
   const [open, setOpen] = useState<{ seasonId: string; player?: string } | null>(null);
   const [pillDismissed, setPillDismissed] = useState(false);
+  const [youtubeLinks, setYoutubeLinks] = useState<string[]>([]);
+  useEffect(() => subscribeToWrappedMusic(setYoutubeLinks), []);
 
   // Most recently ended season that is still inside the "fresh" window
   const releasedSeason = useMemo(() => {
@@ -106,6 +109,7 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
           season={openSeason}
           matches={openMatches}
           initialPlayer={open.player}
+          youtubeLinks={youtubeLinks}
           currentPlayerName={session?.isLoggedIn ? session.playerName : undefined}
           onClose={() => setOpen(null)}
         />

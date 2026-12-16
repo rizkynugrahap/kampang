@@ -40,6 +40,7 @@ import { recalculateSeasonStats, EMPTY_SEASON, sortSeasonsDescending } from '../
 import { syncLagaAmalToFirestore } from '../services/firestoreSync';
 import { teamDisplayName } from '../utils/teamLabels';
 import { openSeasonWrapped } from './SeasonWrappedLauncher';
+import { WrappedMusicSettings } from './WrappedMusicSettings';
 
 type SubTab = 'standings' | 'heroPicks' | 'heroPool' | 'matchLogs';
 type SortField = 'score' | 'mvp' | 'antam' | 'silver' | 'coklat' | 'matches' | 'winRate' | 'avgScore';
@@ -582,6 +583,8 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
               <Upload size={14} />
               <span>Import / Sync CSV</span>
             </button>
+
+            {isAdmin && <WrappedMusicSettings />}
 
             {isAdmin && (
               <button

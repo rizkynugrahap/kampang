@@ -38,6 +38,7 @@ import {
 import { teamDisplayName } from '../utils/teamLabels';
 import { sfx, SfxName, setSfxEnabled, sfxEnabled } from '../utils/wrappedSfx';
 import { wrappedBeat } from '../utils/wrappedBeat';
+import { loadYoutubeApi, parseYoutubeLinks, YTPlayer, YT_STATE } from '../utils/wrappedYoutube';
 
 // ---------------------------------------------------------------------------
 // Design tokens — loud, neo-brutal, sticker-y
@@ -2059,6 +2060,8 @@ export interface SeasonWrappedProps {
   currentPlayerName?: string;
   /** Jump straight into one player's personal Wrapped. */
   initialPlayer?: string;
+  /** YouTube links (admin-set) used as background music; played by a hidden player. */
+  youtubeLinks?: string[];
   onClose: () => void;
 }
 
@@ -2066,7 +2069,7 @@ type Mode = { kind: 'season' } | { kind: 'player'; name: string } | { kind: 'pic
 
 const AFTER_ANSWER_MS = 2600;
 
-export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, onClose }) => {
+export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, youtubeLinks, onClose }) => {
   const seasonData = useMemo(() => buildSeasonWrapped(season, matches), [season, matches]);
   const wrappedPlayers = useMemo(() => listWrappedPlayers(matches), [matches]);
   const [mode, setMode] = useState<Mode>(initialPlayer ? { kind: 'player', name: initialPlayer } : { kind: 'season' });
@@ -2086,6 +2089,8 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
   const [paused, setPaused] = useState(false);
+  // explicit pause (button / space) also pauses the music; hold-to-pause only freezes the slide
+  const [hardPaused, setHardPaused] = useState(false);
   const [answered, setAnswered] = useState(false);
   const [soundOn, setSoundOn] = useState(sfxEnabled());
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -2095,6 +2100,15 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   );
   const [fileFailed, setFileFailed] = useState(false);
   const track: WrappedTrack | undefined = fileFailed ? undefined : WRAPPED_MUSIC_TRACKS[trackIdx];
+  // YouTube links win over files; when every link fails we drop to the file playlist / beat
+  const ytTracks = useMemo(() => parseYoutubeLinks(youtubeLinks), [youtubeLinks]);
+  const [ytDead, setYtDead] = useState(false);
+  const useYt = ytTracks.length > 0 && !ytDead;
+  const [ytPlaying, setYtPlaying] = useState(false);
+  const [ytTitle, setYtTitle] = useState('');
+  const ytPlayingRef = useRef(false);
+  ytPlayingRef.current = ytPlaying;
+  const stallTimer = useRef(0);
 
   const resetProgress = () => {
     progressRef.current = 0;
@@ -2129,7 +2143,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
 
   // progress timer
   useEffect(() => {
-    if (!current || paused || locked) return;
+    if (!current || paused || hardPaused || locked) return;
     let raf = 0;
     let last = performance.now();
     let elapsed = progressRef.current * duration;
@@ -2147,7 +2161,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [current, paused, locked, duration, next]);
+  }, [current, paused, hardPaused, locked, duration, next]);
 
   // slide sound cues
   useEffect(() => {
@@ -2156,7 +2170,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     (current.sound || []).forEach((s) =>
       timers.push(
         window.setTimeout(() => {
-          if (s.name === 'boom' && soundOnRef.current) wrappedBeat.duck(1);
+          if (s.name === 'boom' && musicOnRef.current) duckMusic();
           sfx[s.name]();
         }, s.at)
       )
@@ -2173,7 +2187,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
       else if (e.key === 'ArrowLeft') prev();
       else if (e.key === ' ') {
         e.preventDefault();
-        setPaused((v) => !v);
+        setHardPaused((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -2189,26 +2203,181 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     };
   }, []);
 
-  // background music: own playlist if configured, otherwise the built-in phonk beat
-  const soundOnRef = useRef(soundOn);
-  soundOnRef.current = soundOn;
+  // background music: YouTube links (hidden player) → own mp3 playlist → built-in phonk beat
+  const musicOn = soundOn && !hardPaused;
+  const musicOnRef = useRef(musicOn);
+  musicOnRef.current = musicOn;
+  const ytHostRef = useRef<HTMLDivElement | null>(null);
+  const ytRef = useRef<YTPlayer | null>(null);
+  const ytIdxRef = useRef(0);
+  const ytErrorsRef = useRef(0);
+  const duckTimer = useRef(0);
+
+  const duckMusic = () => {
+    wrappedBeat.duck(1);
+    const yt = ytRef.current;
+    const a = audioRef.current;
+    if (yt) yt.setVolume(25);
+    if (a) a.volume = (track?.volume ?? 0.6) * 0.4;
+    window.clearTimeout(duckTimer.current);
+    duckTimer.current = window.setTimeout(() => {
+      ytRef.current?.setVolume(75);
+      if (audioRef.current) audioRef.current.volume = track?.volume ?? 0.6;
+    }, 950);
+  };
+
+  // create the hidden YouTube player once
+  useEffect(() => {
+    if (!useYt || !ytHostRef.current) return;
+    let cancelled = false;
+    let readyTimer = 0;
+    let player: YTPlayer | null = null;
+    const host = ytHostRef.current;
+    const mountEl = document.createElement('div');
+    host.appendChild(mountEl);
+    ytIdxRef.current = Math.floor(Math.random() * ytTracks.length);
+    ytErrorsRef.current = 0;
+
+    const playIdx = (p: YTPlayer, i: number) => {
+      const t = ytTracks[i];
+      ytIdxRef.current = i;
+      setYtTitle('');
+      p.loadVideoById({ videoId: t.id, startSeconds: t.start });
+    };
+    const advance = (p: YTPlayer) => playIdx(p, (ytIdxRef.current + 1) % ytTracks.length);
+
+    loadYoutubeApi()
+      .then((YT) => {
+        if (cancelled) return;
+        const first = ytTracks[ytIdxRef.current];
+        readyTimer = window.setTimeout(() => !cancelled && setYtDead(true), 12000);
+        // the player's methods only exist after onReady — expose it to the rest of the component then
+        player = new YT.Player(mountEl, {
+          width: 200,
+          height: 200,
+          videoId: first.id,
+          playerVars: {
+            autoplay: 1,
+            start: first.start,
+            controls: 0,
+            disablekb: 1,
+            playsinline: 1,
+            modestbranding: 1,
+            rel: 0,
+            fs: 0,
+            iv_load_policy: 3,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: (e) => {
+              window.clearTimeout(readyTimer);
+              if (cancelled) return;
+              ytRef.current = e.target;
+              e.target.setVolume(75);
+              if (musicOnRef.current) {
+                e.target.unMute();
+                e.target.playVideo();
+              } else e.target.pauseVideo();
+            },
+            onStateChange: (e) => {
+              if (e.data === YT_STATE.PLAYING) {
+                ytErrorsRef.current = 0;
+                if (!musicOnRef.current) {
+                  e.target.pauseVideo();
+                  return;
+                }
+                setYtPlaying(true);
+                const title = e.target.getVideoData?.()?.title;
+                if (title) setYtTitle(title);
+              } else if (e.data === YT_STATE.ENDED) {
+                setYtPlaying(false);
+                advance(e.target);
+              } else if (e.data === YT_STATE.PAUSED || e.data === YT_STATE.UNSTARTED) {
+                setYtPlaying(false);
+              }
+            },
+            onError: (e) => {
+              // 2 bad id, 5 html5 error, 100 removed/private, 101/150 embedding disabled by owner
+              console.warn('[wrapped] YouTube error', e.data, ytTracks[ytIdxRef.current]?.url);
+              ytErrorsRef.current += 1;
+              setYtPlaying(false);
+              if (ytErrorsRef.current >= ytTracks.length) setYtDead(true);
+              else advance(e.target);
+            },
+          },
+        });
+      })
+      .catch(() => !cancelled && setYtDead(true));
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(readyTimer);
+      try {
+        player?.destroy();
+      } catch {
+        /* already gone */
+      }
+      ytRef.current = null;
+      setYtPlaying(false);
+      host.innerHTML = '';
+    };
+  }, [useYt, ytTracks]);
+
+  // play / pause whichever source is active
   useEffect(() => {
     const a = audioRef.current;
-    if (track) {
+    if (useYt) {
+      wrappedBeat.stop();
+      a?.pause();
+      const yt = ytRef.current;
+      if (!yt) return;
+      try {
+        if (musicOn) {
+          yt.unMute();
+          yt.playVideo();
+        } else yt.pauseVideo();
+      } catch {
+        /* player not ready yet — onReady handles it */
+      }
+    } else if (track) {
       wrappedBeat.stop();
       if (!a) return;
-      if (soundOn) a.play().catch(() => undefined);
+      if (musicOn) a.play().catch(() => undefined);
       else a.pause();
     } else {
-      if (soundOn) wrappedBeat.start();
+      if (musicOn) wrappedBeat.start();
       else wrappedBeat.stop();
     }
-  }, [soundOn, track]);
-  useEffect(() => () => wrappedBeat.stop(), []);
+  }, [musicOn, track, useYt]);
+  useEffect(
+    () => () => {
+      wrappedBeat.stop();
+      window.clearTimeout(duckTimer.current);
+      window.clearTimeout(stallTimer.current);
+    },
+    []
+  );
+  // browsers (esp. iOS) only start sound inside a tap — retry on every tap until it's playing
   const unlockAudio = () => {
     wrappedBeat.resume();
+    if (!musicOnRef.current) return;
+    const yt = ytRef.current;
+    if (useYt && yt && !ytPlaying) {
+      try {
+        yt.unMute();
+        yt.playVideo();
+      } catch {
+        /* not ready */
+      }
+      // stalled without an error (network / YouTube refusing quietly) → fall back to the beat
+      if (!stallTimer.current)
+        stallTimer.current = window.setTimeout(() => {
+          stallTimer.current = 0;
+          if (!ytPlayingRef.current && musicOnRef.current) setYtDead(true);
+        }, 8000);
+    }
     const a = audioRef.current;
-    if (a && track && soundOnRef.current && a.paused) a.play().catch(() => undefined);
+    if (a && track && !useYt && a.paused) a.play().catch(() => undefined);
   };
   const nextTrack = () => {
     if (WRAPPED_MUSIC_TRACKS.length > 1) setTrackIdx((i) => (i + 1) % WRAPPED_MUSIC_TRACKS.length);
@@ -2217,7 +2386,13 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
       void audioRef.current.play().catch(() => undefined);
     }
   };
-  const nowPlaying = track ? track.title || track.src.split('/').pop() : 'Laga Amal Phonk (original)';
+  const nowPlaying = useYt
+    ? ytPlaying
+      ? ytTitle || 'lagu YouTube'
+      : 'tap layar buat nyalain lagu 👆'
+    : track
+      ? track.title || track.src.split('/').pop()
+      : 'Laga Amal Phonk (original)';
 
   // tap / hold
   const pressRef = useRef<{ t: number; x: number; w: number } | null>(null);
@@ -2282,13 +2457,21 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 backdrop-blur-sm" onPointerDownCapture={unlockAudio}>
-      {track && (
+      {/* hidden YouTube player — clipped to 1px, invisible, not clickable */}
+      {useYt && (
+        <div
+          ref={ytHostRef}
+          aria-hidden
+          style={{ position: 'fixed', left: 0, bottom: 0, width: 1, height: 1, overflow: 'hidden', opacity: 0.01, pointerEvents: 'none', zIndex: -1 }}
+        />
+      )}
+      {track && !useYt && (
         <audio
           key={track.src}
           ref={audioRef}
           src={track.src}
           preload="auto"
-          autoPlay={soundOn}
+          autoPlay={musicOn}
           onLoadedMetadata={(e) => {
             const a = e.currentTarget;
             a.volume = track.volume ?? 0.6;
@@ -2409,14 +2592,14 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
                   {mode.kind === 'player' ? `${mode.name} wrapped` : `Laga Amal ${seasonData.seasonLabel} Wrapped`}
                 </div>
                 <div className="max-w-[150px] truncate text-[10px] opacity-70">
-                  {locked ? 'jawab dulu baru lanjut 👆' : soundOn ? `🎵 ${nowPlaying}` : seasonData.dateStr}
+                  {locked ? 'jawab dulu baru lanjut 👆' : hardPaused ? '⏸ dijeda' : soundOn ? `🎵 ${nowPlaying}` : seasonData.dateStr}
                 </div>
               </div>
             </div>
             <div className="flex items-center">
               {mode.kind !== 'picker' && (
-                <button onClick={() => setPaused((v) => !v)} className={btn} aria-label={paused ? 'Lanjut' : 'Jeda'}>
-                  {paused ? <Play size={17} /> : <Pause size={17} />}
+                <button onClick={() => setHardPaused((v) => !v)} className={btn} aria-label={hardPaused ? 'Lanjut' : 'Jeda'}>
+                  {hardPaused ? <Play size={17} /> : <Pause size={17} />}
                 </button>
               )}
               <button
