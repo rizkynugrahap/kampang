@@ -31,7 +31,10 @@ const BELL_A: Record<number, string> = { 0: 'A4', 2: 'C5', 3: 'A4', 5: 'E5', 6: 
 const BELL_B: Record<number, string> = { 0: 'A4', 2: 'Bb4', 3: 'A4', 5: 'F5', 6: 'E5', 8: 'D5', 10: 'C5', 11: 'Bb4', 12: 'A4', 14: 'E5' };
 const BELL_C: Record<number, string> = { 0: 'E5', 1: 'E5', 3: 'G5', 4: 'A5', 6: 'G5', 7: 'E5', 9: 'D5', 10: 'C5', 12: 'A4', 14: 'C5' };
 
-class WrappedBeat {
+export class WrappedBeat {
+  /** speakers=false: silent, only audible through stream() (used to record the share video) */
+  constructor(private speakers = true) {}
+  private out: AudioNode | null = null;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
@@ -56,7 +59,9 @@ class WrappedBeat {
         comp.ratio.value = 4;
         this.master = this.ctx.createGain();
         this.master.gain.value = 0;
-        this.master.connect(comp).connect(this.ctx.destination);
+        this.master.connect(comp);
+        this.out = comp;
+        if (this.speakers) comp.connect(this.ctx.destination);
         const len = this.ctx.sampleRate;
         this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
         const d = this.noise.getChannelData(0);
@@ -66,6 +71,26 @@ class WrappedBeat {
     } catch {
       return null;
     }
+  }
+
+  /** Audio of this beat as a MediaStream (for MediaRecorder). */
+  stream(): MediaStream | null {
+    const ctx = this.ensure();
+    if (!ctx || !this.out || !('createMediaStreamDestination' in ctx)) return null;
+    const dest = ctx.createMediaStreamDestination();
+    this.out.connect(dest);
+    if (ctx.state === 'suspended') void ctx.resume();
+    return dest.stream;
+  }
+
+  /** Release the audio context (one-off instances). */
+  close() {
+    this.stop();
+    const c = this.ctx;
+    this.ctx = null;
+    this.master = null;
+    this.out = null;
+    if (c) window.setTimeout(() => void c.close().catch(() => undefined), 500);
   }
 
   /** Call from a user gesture to unlock audio on mobile browsers. */

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   setDoc,
+  deleteDoc,
   getDoc,
   getDocs,
   updateDoc,
@@ -245,6 +246,53 @@ export function subscribeToWrappedMusic(callback: (links: string[]) => void): Un
 
 export async function syncWrappedMusicToFirestore(youtubeLinks: string[]): Promise<void> {
   await setDoc(metaRef('wrapped_music'), { youtubeLinks, updatedAt: new Date().toISOString() });
+}
+
+// ----------------- SEASON WRAPPED MEDIA (backgrounds & player photos) -----------------
+
+/** One doc per slot in collection wrapped_media: { kind: 'bg' | 'photo', key, url }.
+ *  bg keys are slide keys (or 'default'); photo keys are lowercase player nicknames.
+ *  url is an http(s) link or a compressed data: URL from an upload. */
+export interface WrappedMedia {
+  backgrounds: Record<string, string>;
+  playerPhotos: Record<string, string>;
+}
+
+const wrappedMediaDocId = (kind: 'bg' | 'photo', key: string) =>
+  `${kind}__${encodeURIComponent(key.trim().toLowerCase()).replace(/\./g, '%2E')}`;
+
+export function subscribeToWrappedMedia(callback: (media: WrappedMedia) => void): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'wrapped_media'),
+    (snap) => {
+      const media: WrappedMedia = { backgrounds: {}, playerPhotos: {} };
+      snap.forEach((d) => {
+        const v = d.data() as { kind?: string; key?: string; url?: string };
+        if (!v.key || !v.url) return;
+        if (v.kind === 'bg') media.backgrounds[v.key] = v.url;
+        else if (v.kind === 'photo') media.playerPhotos[v.key.toLowerCase()] = v.url;
+      });
+      callback(media);
+    },
+    (err) => {
+      console.warn('Firestore wrapped media subscription error:', err);
+      callback({ backgrounds: {}, playerPhotos: {} });
+    }
+  );
+}
+
+/** Empty url removes the slot. */
+export async function setWrappedMediaSlot(kind: 'bg' | 'photo', key: string, url: string): Promise<void> {
+  const ref = doc(db, 'wrapped_media', wrappedMediaDocId(kind, key));
+  const clean = url.trim();
+  if (!clean) await deleteDoc(ref);
+  else
+    await setDoc(ref, {
+      kind,
+      key: kind === 'photo' ? key.trim().toLowerCase() : key,
+      url: clean,
+      updatedAt: new Date().toISOString(),
+    });
 }
 
 // ----------------- WRITE & MUTATION METHODS -----------------

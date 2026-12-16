@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BadgeCheck,
+  Clapperboard,
+  Download,
   ChevronLeft,
   ChevronRight,
   Pause,
@@ -39,6 +42,8 @@ import { teamDisplayName } from '../utils/teamLabels';
 import { sfx, SfxName, setSfxEnabled, sfxEnabled } from '../utils/wrappedSfx';
 import { wrappedBeat } from '../utils/wrappedBeat';
 import { loadYoutubeApi, parseYoutubeLinks, YTPlayer, YT_STATE } from '../utils/wrappedYoutube';
+import { recordSlides, snapshotSlide, VideoResult, videoSupported, waitForImages } from '../utils/wrappedVideo';
+import type { WrappedMedia } from '../services/firestoreSync';
 
 // ---------------------------------------------------------------------------
 // Design tokens — loud, neo-brutal, sticker-y
@@ -66,13 +71,26 @@ const HARD = (n = 5, color = '#000') => `${n}px ${n}px 0 ${color}`;
 // Media helpers
 // ---------------------------------------------------------------------------
 
+/** Admin-set images (Firestore) — override the constants in wrappedAssets.ts. */
+const MediaCtx = createContext<WrappedMedia>({ backgrounds: {}, playerPhotos: {} });
+/** true while slides are rendered off-screen for the share video. */
+const ExportCtx = createContext(false);
+
+const proxied = (src: string) =>
+  /^https?:\/\//i.test(src) && !src.startsWith(window.location.origin) ? `/api/proxy-image?url=${encodeURIComponent(src)}` : src;
+
 const FallbackImg: React.FC<{
   srcs: (string | undefined)[];
   alt: string;
   className?: string;
   fallback?: React.ReactNode;
 }> = ({ srcs, alt, className, fallback = null }) => {
-  const list = useMemo(() => srcs.filter((s): s is string => Boolean(s)), [srcs.join('|')]);
+  const exporting = useContext(ExportCtx);
+  // in the video every picture must be same-origin, so remote ones go through the image proxy
+  const list = useMemo(() => {
+    const clean = srcs.filter((s): s is string => Boolean(s));
+    return exporting ? Array.from(new Set(clean.map(proxied))) : clean;
+  }, [srcs.join('|'), exporting]);
   const [i, setI] = useState(0);
   useEffect(() => setI(0), [list.join('|')]);
   if (i >= list.length) return <>{fallback}</>;
@@ -90,9 +108,9 @@ const FallbackImg: React.FC<{
 
 const heroSrcs = (hero?: string) => (hero ? [getHeroIconUrl(hero), getRawHeroIconUrl(hero)] : []);
 
-function playerSrcs(name?: string): string[] {
+function playerSrcs(name: string | undefined, media: WrappedMedia): string[] {
   if (!name) return [];
-  const special = wrappedPlayerPhoto(name);
+  const special = media.playerPhotos[name.trim().toLowerCase()] || wrappedPlayerPhoto(name);
   const base = getPlayerAvatarUrl(name);
   const out: string[] = [];
   if (special) out.push(wrappedMediaUrl(special), special);
@@ -120,13 +138,15 @@ const Photo: React.FC<{
   round?: boolean;
   bg?: string;
   className?: string;
-}> = ({ name, size = 150, rotate = 0, round = false, bg = C.yellow, className = '' }) => (
+}> = ({ name, size = 150, rotate = 0, round = false, bg = C.yellow, className = '' }) => {
+  const media = useContext(MediaCtx);
+  return (
   <div
     className={`relative shrink-0 overflow-hidden border-[3px] border-black ${round ? 'rounded-full' : 'rounded-[26px]'} ${className}`}
     style={{ width: size, height: size, rotate: `${rotate}deg`, boxShadow: HARD(Math.max(3, size / 28)), background: bg }}
   >
     <FallbackImg
-      srcs={playerSrcs(name)}
+      srcs={playerSrcs(name, media)}
       alt={name}
       className="h-full w-full object-cover"
       fallback={
@@ -136,7 +156,8 @@ const Photo: React.FC<{
       }
     />
   </div>
-);
+  );
+};
 
 const HeroTile: React.FC<{ hero: string; size?: number; rotate?: number; className?: string }> = ({
   hero,
@@ -441,6 +462,8 @@ const CasterCard: React.FC<{ q?: WrappedQuote; delay?: number; dark?: boolean; b
 interface SlideCtx {
   answered: boolean;
   onAnswer: (correct: boolean) => void;
+  /** rendering for the share video: quizzes show their answer */
+  exporting?: boolean;
 }
 
 interface SlideDef {
@@ -552,7 +575,7 @@ const QuizSlide: React.FC<{
   rightLine: string;
   wrongLine: string;
 }> = ({ ctx, question, options, answer, rightLine, wrongLine }) => {
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(ctx.exporting ? answer : null);
   const correct = picked !== null && picked === answer;
   return (
     <div className="relative z-20 flex h-full flex-col justify-center px-6">
@@ -1944,12 +1967,14 @@ const PATTERNS: Record<string, (light?: boolean) => React.CSSProperties> = {
 };
 
 const SlideBackground: React.FC<{ slide: Pick<SlideDef, 'key' | 'bg' | 'bgHero' | 'pattern' | 'light'> }> = ({ slide }) => {
-  const custom = WRAPPED_SLIDE_BACKGROUNDS[slide.key] || WRAPPED_DEFAULT_BACKGROUND;
+  const media = useContext(MediaCtx);
+  const custom =
+    media.backgrounds[slide.key] || WRAPPED_SLIDE_BACKGROUNDS[slide.key] || media.backgrounds.default || WRAPPED_DEFAULT_BACKGROUND;
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ background: slide.bg }}>
       {custom ? (
         <>
-          <FallbackImg srcs={[wrappedMediaUrl(custom), custom]} alt="" className="absolute inset-0 h-full w-full object-cover opacity-35 mix-blend-luminosity" />
+          <FallbackImg srcs={[wrappedMediaUrl(custom), custom]} alt="" className="absolute inset-0 h-full w-full object-cover" />
           <div className="absolute inset-0" style={{ background: `${slide.bg}99` }} />
         </>
       ) : slide.bgHero ? (
@@ -2062,14 +2087,191 @@ export interface SeasonWrappedProps {
   initialPlayer?: string;
   /** YouTube links (admin-set) used as background music; played by a hidden player. */
   youtubeLinks?: string[];
+  /** Admin-set backgrounds / player photos. */
+  media?: WrappedMedia;
   onClose: () => void;
 }
+
+const ShareOverlay: React.FC<{
+  open: boolean;
+  exp: ExportState | null;
+  canVideo: boolean;
+  canShareFile: boolean;
+  onVideo: () => void;
+  onText: () => void;
+  onCloseSheet: () => void;
+  onCancel: () => void;
+  onShare: () => void;
+  onDownload: () => void;
+}> = ({ open, exp, canVideo, canShareFile, onVideo, onText, onCloseSheet, onCancel, onShare, onDownload }) => {
+  const card = 'w-full max-w-[340px] rounded-3xl border-[3px] border-black p-5 text-black';
+  const bigBtn =
+    'flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border-[3px] border-black px-4 py-3 text-[15px] uppercase disabled:cursor-not-allowed disabled:opacity-50';
+  return (
+    <div
+      className="fixed inset-0 z-[230] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      style={BODY}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => !exp && onCloseSheet()}
+    >
+      {!exp && open && (
+        <div className={card} style={{ background: C.cream, boxShadow: HARD(6) }} onClick={(e) => e.stopPropagation()}>
+          <div className="mb-1 text-xl uppercase" style={DISPLAY}>
+            share wrapped 📤
+          </div>
+          <p className="mb-4 text-sm font-bold text-black/60">mau pamer pake apa nih?</p>
+          <button
+            onClick={onVideo}
+            disabled={!canVideo}
+            className={bigBtn}
+            style={{ ...DISPLAY, background: C.lime, boxShadow: HARD(4) }}
+          >
+            <Clapperboard size={18} /> bikin video
+          </button>
+          <p className="mb-3 mt-1.5 text-center text-[11px] font-bold text-black/55">
+            {canVideo ? 'jadi file video, langsung share ke WA / IG / TikTok (±1 menit)' : 'browser ini belum bisa bikin video 😭'}
+          </p>
+          <button onClick={onText} className={bigBtn} style={{ ...DISPLAY, background: '#fff', boxShadow: HARD(4) }}>
+            <Share2 size={18} /> share teks aja
+          </button>
+          <button onClick={onCloseSheet} className="mt-3 w-full cursor-pointer text-sm font-bold text-black/60 underline">
+            gajadi
+          </button>
+        </div>
+      )}
+
+      {exp && (exp.phase === 'render' || exp.phase === 'snap' || exp.phase === 'rec') && (
+        <div className={card} style={{ background: C.yellow, boxShadow: HARD(6) }} onClick={(e) => e.stopPropagation()}>
+          <div className="text-xl uppercase" style={DISPLAY}>
+            lagi masak video 🍳
+          </div>
+          <p className="mt-1 text-sm font-bold">{exp.label}</p>
+          <div className="mt-4 h-5 overflow-hidden rounded-full border-[3px] border-black bg-white">
+            <div
+              className="h-full transition-[width] duration-300"
+              style={{
+                width: `${Math.round((exp.phase === 'rec' ? 0.35 + exp.p * 0.65 : exp.phase === 'snap' ? 0.05 + exp.p * 0.3 : 0.02) * 100)}%`,
+                background: C.pink,
+              }}
+            />
+          </div>
+          <p className="mt-3 text-[12px] font-bold text-black/70">
+            jangan ditutup / pindah tab dulu ya, videonya direkam real-time (pake beat bawaan) ⏳
+          </p>
+          <button onClick={onCancel} className="mt-3 w-full cursor-pointer text-sm font-bold text-black/60 underline">
+            batal
+          </button>
+        </div>
+      )}
+
+      {exp?.phase === 'done' && (
+        <div className={card} style={{ background: C.cream, boxShadow: HARD(6) }} onClick={(e) => e.stopPropagation()}>
+          <div className="mb-3 text-xl uppercase" style={DISPLAY}>
+            videonya jadi! 🔥
+          </div>
+          <video
+            src={exp.url}
+            className="mx-auto max-h-[46vh] rounded-2xl border-[3px] border-black bg-black"
+            style={{ aspectRatio: '9 / 16' }}
+            controls
+            playsInline
+            autoPlay
+            loop
+          />
+          <div className="mt-4 space-y-2">
+            {canShareFile && (
+              <button onClick={onShare} className={bigBtn} style={{ ...DISPLAY, background: C.lime, boxShadow: HARD(4) }}>
+                <Share2 size={18} /> share video
+              </button>
+            )}
+            <button onClick={onDownload} className={bigBtn} style={{ ...DISPLAY, background: '#fff', boxShadow: HARD(4) }}>
+              <Download size={18} /> download ({exp.ext})
+            </button>
+          </div>
+          {exp.ext === 'webm' && (
+            <p className="mt-2 text-center text-[11px] font-bold text-black/55">
+              format webm — kalau IG / WA nolak, buka di Chrome HP atau convert ke mp4 dulu
+            </p>
+          )}
+          <button onClick={onCancel} className="mt-3 w-full cursor-pointer text-sm font-bold text-black/60 underline">
+            tutup
+          </button>
+        </div>
+      )}
+
+      {exp?.phase === 'error' && (
+        <div className={card} style={{ background: C.red, boxShadow: HARD(6) }} onClick={(e) => e.stopPropagation()}>
+          <div className="text-xl uppercase text-white" style={DISPLAY}>
+            yah gagal 💀
+          </div>
+          <p className="mt-2 text-sm font-bold text-white/90">Videonya gagal dibuat. Coba lagi, atau pakai Chrome terbaru.</p>
+          <p className="mt-1 break-words text-[11px] text-white/70">{exp.message}</p>
+          <button onClick={onCancel} className={`${bigBtn} mt-4`} style={{ ...DISPLAY, background: '#fff', boxShadow: HARD(4) }}>
+            oke
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** Renders every slide off-screen at its final state so it can be snapshotted for the video. */
+const ExportStage: React.FC<{ slides: SlideDef[]; onReady: (els: HTMLElement[]) => void }> = ({ slides, onReady }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const done = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await (document as Document & { fonts?: FontFaceSet }).fonts?.ready;
+      } catch {
+        /* ignore */
+      }
+      // longest entrance animation (chat bubbles, count-ups) settles in ~5s
+      await new Promise((r) => window.setTimeout(r, 5200));
+      if (rootRef.current) await waitForImages(rootRef.current);
+      if (cancelled || done.current || !rootRef.current) return;
+      done.current = true;
+      onReady(Array.from(rootRef.current.children) as HTMLElement[]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const ctx: SlideCtx = { answered: true, onAnswer: () => undefined, exporting: true };
+  return createPortal(
+    <ExportCtx.Provider value>
+      <div
+        ref={rootRef}
+        aria-hidden
+        style={{ position: 'fixed', left: -12000, top: 0, width: 360, pointerEvents: 'none', zIndex: -1 }}
+      >
+        {slides.map((sl, i) => (
+          <div key={i} className="relative overflow-hidden" style={{ width: 360, height: 640, ...BODY }}>
+            <SlideBackground slide={sl} />
+            <div className="relative h-full pb-5 pt-14" style={{ color: sl.light ? '#000' : '#fff' }}>
+              {sl.render(ctx)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </ExportCtx.Provider>,
+    document.body
+  );
+};
+
+type ExportState =
+  | { phase: 'render' | 'snap' | 'rec'; p: number; label: string }
+  | { phase: 'done'; url: string; file: File; ext: VideoResult['ext'] }
+  | { phase: 'error'; message: string };
+
+const EMPTY_MEDIA: WrappedMedia = { backgrounds: {}, playerPhotos: {} };
 
 type Mode = { kind: 'season' } | { kind: 'player'; name: string } | { kind: 'picker' };
 
 const AFTER_ANSWER_MS = 2600;
 
-export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, youtubeLinks, onClose }) => {
+export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, youtubeLinks, media, onClose }) => {
   const seasonData = useMemo(() => buildSeasonWrapped(season, matches), [season, matches]);
   const wrappedPlayers = useMemo(() => listWrappedPlayers(matches), [matches]);
   const [mode, setMode] = useState<Mode>(initialPlayer ? { kind: 'player', name: initialPlayer } : { kind: 'season' });
@@ -2448,6 +2650,78 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     }
   };
 
+  // ---- share as video ----
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exp, setExp] = useState<ExportState | null>(null);
+  const cancelRef = useRef({ cancelled: false });
+  const exportSlides = useMemo(
+    () => (mode.kind === 'player' && playerData ? slides : buildSeasonSlides(seasonData)),
+    [mode.kind, playerData, slides, seasonData]
+  );
+  const videoTitle =
+    mode.kind === 'player' && playerData
+      ? `${playerData.name} · Laga Amal ${playerData.seasonLabel} Wrapped`
+      : `Laga Amal ${seasonData.seasonLabel} Wrapped`;
+
+  const startVideo = () => {
+    setShareOpen(false);
+    setHardPaused(true);
+    cancelRef.current = { cancelled: false };
+    setExp({ phase: 'render', p: 0, label: 'nyiapin slide…' });
+  };
+  const onStageReady = async (els: HTMLElement[]) => {
+    const signal = cancelRef.current;
+    try {
+      const frames = [];
+      for (let i = 0; i < els.length; i++) {
+        if (signal.cancelled) return;
+        setExp({ phase: 'snap', p: i / els.length, label: `motret slide ${i + 1}/${els.length} 📸` });
+        frames.push({
+          canvas: await snapshotSlide(els[i]),
+          boom: Boolean(exportSlides[i]?.sound?.some((x) => x.name === 'boom')),
+        });
+      }
+      if (signal.cancelled) return;
+      setExp({ phase: 'rec', p: 0, label: 'ngerekam video 🎬' });
+      const res = await recordSlides(frames, {
+        title: videoTitle,
+        signal,
+        onProgress: (p) => setExp({ phase: 'rec', p, label: 'ngerekam video 🎬' }),
+      });
+      if (signal.cancelled) return;
+      const safe = videoTitle.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+      const file = new File([res.blob], `${safe}.${res.ext}`, { type: res.blob.type });
+      setExp({ phase: 'done', url: URL.createObjectURL(res.blob), file, ext: res.ext });
+    } catch (e) {
+      console.error('[wrapped] video export failed', e);
+      if (!signal.cancelled) setExp({ phase: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+  };
+  const closeExport = () => {
+    cancelRef.current.cancelled = true;
+    if (exp?.phase === 'done') URL.revokeObjectURL(exp.url);
+    setExp(null);
+    setHardPaused(false);
+  };
+  const downloadVideo = () => {
+    if (exp?.phase !== 'done') return;
+    const a = document.createElement('a');
+    a.href = exp.url;
+    a.download = exp.file.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  const canShareFile = exp?.phase === 'done' && Boolean(navigator.canShare?.({ files: [exp.file] }));
+  const shareVideo = async () => {
+    if (exp?.phase !== 'done') return;
+    try {
+      await navigator.share({ files: [exp.file], title: videoTitle, text: `🎬 ${videoTitle}` });
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') downloadVideo();
+    }
+  };
+
   const light = mode.kind === 'picker' ? true : Boolean(current?.light);
   const hudInk = light ? 'text-black' : 'text-white';
   const barBg = light ? 'bg-black/20' : 'bg-white/25';
@@ -2456,7 +2730,26 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   const btn = `cursor-pointer rounded-full p-1.5 ${hudInk} ${light ? 'hover:bg-black/10' : 'hover:bg-white/15'}`;
 
   return (
+    <MediaCtx.Provider value={media || EMPTY_MEDIA}>
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/90 backdrop-blur-sm" onPointerDownCapture={unlockAudio}>
+      {exp && (exp.phase === 'render' || exp.phase === 'snap') && <ExportStage slides={exportSlides} onReady={onStageReady} />}
+      {(shareOpen || exp) && (
+        <ShareOverlay
+          open={shareOpen}
+          exp={exp}
+          canVideo={videoSupported()}
+          canShareFile={canShareFile}
+          onVideo={startVideo}
+          onText={() => {
+            setShareOpen(false);
+            void share();
+          }}
+          onCloseSheet={() => setShareOpen(false)}
+          onCancel={closeExport}
+          onShare={shareVideo}
+          onDownload={downloadVideo}
+        />
+      )}
       {/* hidden YouTube player — clipped to 1px, invisible, not clickable */}
       {useYt && (
         <div
@@ -2613,7 +2906,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
               >
                 {soundOn ? <Volume2 size={17} /> : <VolumeX size={17} />}
               </button>
-              <button onClick={share} className={btn} aria-label="Bagikan">
+              <button onClick={() => setShareOpen(true)} className={btn} aria-label="Bagikan">
                 <Share2 size={17} />
               </button>
               <button onClick={onClose} className={btn} aria-label="Tutup">
@@ -2624,6 +2917,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
         </div>
       </div>
     </div>
+    </MediaCtx.Provider>
   );
 };
 
