@@ -604,7 +604,7 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
               <span>Import / Sync CSV</span>
             </button>
 
-            {isAdmin && <WrappedMusicSettings playerNames={(currentSeason.players || []).map((p) => p.nickname)} />}
+            {isAdmin && <WrappedMusicSettings players={(currentSeason.players || []).map((p) => ({ name: p.nickname, avatar: p.avatar_url }))} />}
 
             {isAdmin && (
               <button

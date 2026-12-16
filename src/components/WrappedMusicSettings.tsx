@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Music, X, Check, AlertTriangle, Clapperboard, Image as ImageIcon } from 'lucide-react';
-import { WrappedImageSettings } from './WrappedImageSettings';
+import { WrappedImageSettings, WrappedPlayerOption } from './WrappedImageSettings';
 import { subscribeToWrappedMusic, syncWrappedMusicToFirestore } from '../services/firestoreSync';
 import { parseYoutubeLink } from '../utils/wrappedYoutube';
 
 /** Admin-only: Season Wrapped settings — YouTube music links + custom pictures. */
-export const WrappedMusicSettings: React.FC<{ playerNames?: string[] }> = ({ playerNames = [] }) => {
+export const WrappedMusicSettings: React.FC<{ players?: WrappedPlayerOption[] }> = ({ players = [] }) => {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'music' | 'images'>('music');
   const [saved, setSaved] = useState<string[]>([]);
@@ -74,7 +74,7 @@ export const WrappedMusicSettings: React.FC<{ playerNames?: string[] }> = ({ pla
             <div className="mb-4 flex gap-1 rounded-lg bg-[#120F0D] p-1 text-xs font-bold">
               {([
                 ['music', <Music key="m" size={13} />, `Lagu${saved.length ? ` (${saved.length})` : ''}`],
-                ['images', <ImageIcon key="i" size={13} />, 'Gambar'],
+                ['images', <ImageIcon key="i" size={13} />, 'Foto Pemain & Gambar'],
               ] as const).map(([k, icon, label]) => (
                 <button
                   key={k}
@@ -88,7 +88,7 @@ export const WrappedMusicSettings: React.FC<{ playerNames?: string[] }> = ({ pla
               ))}
             </div>
             {tab === 'images' ? (
-              <WrappedImageSettings playerNames={playerNames} />
+              <WrappedImageSettings players={players} />
             ) : (
               <>
             <p className="mb-3 text-xs leading-relaxed text-[#9C948A]">
