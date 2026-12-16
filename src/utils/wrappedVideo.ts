@@ -127,6 +127,32 @@ export async function snapshotSlide(el: HTMLElement): Promise<HTMLCanvasElement>
   return out;
 }
 
+/**
+ * MediaRecorder writes a *fragmented* MP4 (or a WebM) whose header says the duration is 0, so phone galleries,
+ * WhatsApp and desktop players show/play it as ~1 second. Rewrite it into a normal, single MP4 (same video and
+ * audio data, no re-encoding) with the real duration and the index at the front.
+ */
+export async function finalizeVideo(blob: Blob): Promise<VideoResult | null> {
+  try {
+    const { Input, Output, Conversion, BlobSource, BufferTarget, Mp4OutputFormat, ALL_FORMATS } = await import('mediabunny');
+    const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    const target = new BufferTarget();
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+    const conversion = await Conversion.init({ input, output, showWarnings: false });
+    if (!conversion.isValid || conversion.discardedTracks.length) {
+      console.warn('[wrapped] remux not possible', conversion.discardedTracks);
+      return null;
+    }
+    await conversion.execute();
+    if (!target.buffer) return null;
+    const out = new Blob([target.buffer], { type: 'video/mp4' });
+    return { blob: out, mime: 'video/mp4', ext: 'mp4' };
+  } catch (e) {
+    console.warn('[wrapped] remux failed, keeping the raw recording', e);
+    return null;
+  }
+}
+
 const easeOut = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 
 /** Play the slides on a canvas in real time and record them (with the beat) to a video file. */
@@ -300,6 +326,8 @@ export async function recordSlides(
   stream.getTracks().forEach((t) => t.stop());
 
   const type = rec.mimeType || mime || 'video/webm';
-  const ext = type.includes('mp4') ? 'mp4' : 'webm';
-  return { blob: new Blob(chunks, { type: type.split(';')[0] }), mime: type, ext };
+  const raw = new Blob(chunks, { type: type.split(';')[0] });
+  const fixed = await finalizeVideo(raw);
+  if (fixed) return fixed;
+  return { blob: raw, mime: type, ext: type.includes('mp4') ? 'mp4' : 'webm' };
 }
