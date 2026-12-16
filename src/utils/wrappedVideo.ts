@@ -132,7 +132,13 @@ const easeOut = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 /** Play the slides on a canvas in real time and record them (with the beat) to a video file. */
 export async function recordSlides(
   slides: VideoSlide[],
-  opts: { title: string; onProgress?: (p: number) => void; signal?: { cancelled: boolean } }
+  opts: {
+    title: string;
+    onProgress?: (p: number) => void;
+    signal?: { cancelled: boolean };
+    /** same-origin audio (uploaded mp3) to use instead of the built-in beat */
+    song?: { url: string; start: number };
+  }
 ): Promise<VideoResult> {
   const canvas = document.createElement('canvas');
   canvas.width = VIDEO_W;
@@ -143,9 +149,40 @@ export async function recordSlides(
 
   const FPS = 30;
   const stream = canvas.captureStream(FPS);
-  const beat = new WrappedBeat(false);
-  const audio = beat.stream();
-  audio?.getAudioTracks().forEach((t) => stream.addTrack(t));
+  // soundtrack: the uploaded song if there is one, else the built-in beat (never to the speakers)
+  let beat: WrappedBeat | null = null;
+  let songEl: HTMLAudioElement | null = null;
+  let songCtx: AudioContext | null = null;
+  let songGain: GainNode | null = null;
+  if (opts.song) {
+    try {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      songCtx = new AC();
+      songEl = new Audio(opts.song.url);
+      songEl.loop = true;
+      songEl.preload = 'auto';
+      await new Promise<void>((res, rej) => {
+        songEl!.onloadedmetadata = () => res();
+        songEl!.onerror = () => rej(new Error('lagu tidak bisa dibaca'));
+      });
+      songEl.currentTime = Math.min(opts.song.start, Math.max(0, (songEl.duration || 0) - 1));
+      const src = songCtx.createMediaElementSource(songEl);
+      songGain = songCtx.createGain();
+      songGain.gain.value = 0.9;
+      const dest = songCtx.createMediaStreamDestination();
+      src.connect(songGain).connect(dest);
+      dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+    } catch (e) {
+      console.warn('[wrapped] song for video failed, using the beat', e);
+      songEl = null;
+      void songCtx?.close().catch(() => undefined);
+      songCtx = null;
+    }
+  }
+  if (!songEl) {
+    beat = new WrappedBeat(false);
+    beat.stream()?.getAudioTracks().forEach((t) => stream.addTrack(t));
+  }
 
   const mime = pickMime();
   const rec = new MediaRecorder(stream, {
@@ -230,7 +267,10 @@ export async function recordSlides(
 
   drawFrame(0);
   rec.start(500);
-  beat.start(0.5);
+  if (songEl && songCtx) {
+    if (songCtx.state === 'suspended') await songCtx.resume().catch(() => undefined);
+    await songEl.play().catch(() => undefined);
+  } else beat?.start(0.5);
   const startAt = performance.now();
 
   await new Promise<void>((resolve) => {
@@ -244,15 +284,19 @@ export async function recordSlides(
         return;
       }
       drawFrame(t);
+      // fade the song out over the last 1.5 s
+      if (songGain && songCtx && total - t < 1.5) songGain.gain.value = 0.9 * Math.max(0, (total - t) / 1.5);
       opts.onProgress?.(t / total);
     }, 1000 / FPS);
   });
 
-  beat.stop();
+  beat?.stop();
   await sleep(350);
   rec.stop();
   await stopped;
-  beat.close();
+  beat?.close();
+  songEl?.pause();
+  void songCtx?.close().catch(() => undefined);
   stream.getTracks().forEach((t) => t.stop());
 
   const type = rec.mimeType || mime || 'video/webm';

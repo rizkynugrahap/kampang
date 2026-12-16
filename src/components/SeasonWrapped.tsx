@@ -43,7 +43,8 @@ import { sfx, SfxName, setSfxEnabled, sfxEnabled } from '../utils/wrappedSfx';
 import { wrappedBeat } from '../utils/wrappedBeat';
 import { loadYoutubeApi, parseYoutubeLinks, YTPlayer, YT_STATE } from '../utils/wrappedYoutube';
 import { recordSlides, snapshotSlide, VideoResult, videoSupported, waitForImages } from '../utils/wrappedVideo';
-import type { WrappedMedia } from '../services/firestoreSync';
+import { getWrappedSongUrl } from '../services/firestoreSync';
+import type { WrappedMedia, WrappedSong } from '../services/firestoreSync';
 
 // ---------------------------------------------------------------------------
 // Design tokens — loud, neo-brutal, sticker-y
@@ -2091,6 +2092,8 @@ export interface SeasonWrappedProps {
   youtubeLinks?: string[];
   /** Admin-set backgrounds / player photos. */
   media?: WrappedMedia;
+  /** mp3s uploaded by the admin (Firestore) — played before YouTube links. */
+  songs?: WrappedSong[];
   onClose: () => void;
 }
 
@@ -2158,7 +2161,7 @@ const ShareOverlay: React.FC<{
             />
           </div>
           <p className="mt-3 text-[12px] font-bold text-black/70">
-            jangan ditutup / pindah tab dulu ya, videonya direkam real-time (pake beat bawaan) ⏳
+            jangan ditutup / pindah tab dulu ya, videonya direkam real-time bareng lagunya ⏳
           </p>
           <button onClick={onCancel} className="mt-3 w-full cursor-pointer text-sm font-bold text-black/60 underline">
             batal
@@ -2273,7 +2276,7 @@ type Mode = { kind: 'season' } | { kind: 'player'; name: string } | { kind: 'pic
 
 const AFTER_ANSWER_MS = 2600;
 
-export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, initialPicker, youtubeLinks, media, onClose }) => {
+export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, initialPicker, youtubeLinks, media, songs = [], onClose }) => {
   const seasonData = useMemo(() => buildSeasonWrapped(season, matches), [season, matches]);
   const wrappedPlayers = useMemo(() => listWrappedPlayers(matches), [matches]);
   const [mode, setMode] = useState<Mode>(() => {
@@ -2309,11 +2312,33 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     WRAPPED_MUSIC_TRACKS.length ? Math.floor(Math.random() * WRAPPED_MUSIC_TRACKS.length) : 0
   );
   const [fileFailed, setFileFailed] = useState(false);
-  const track: WrappedTrack | undefined = fileFailed ? undefined : WRAPPED_MUSIC_TRACKS[trackIdx];
-  // YouTube links win over files; when every link fails we drop to the file playlist / beat
+  // 1) mp3s uploaded in the admin panel — they work on every network, so they come first
+  const [songIdx, setSongIdx] = useState(() => Math.floor(Math.random() * 1000));
+  const [deadSongs, setDeadSongs] = useState<string[]>([]);
+  const liveSongs = songs.filter((x) => !deadSongs.includes(x.id));
+  const useSongs = liveSongs.length > 0;
+  const curSong = useSongs ? liveSongs[songIdx % liveSongs.length] : undefined;
+  const [songSrc, setSongSrc] = useState<{ id: string; url: string } | null>(null);
+  const markSongDead = (id: string) => setDeadSongs((d) => (d.includes(id) ? d : [...d, id]));
+  useEffect(() => {
+    if (!curSong) return;
+    let cancelled = false;
+    getWrappedSongUrl(curSong)
+      .then((url) => !cancelled && setSongSrc({ id: curSong.id, url }))
+      .catch(() => !cancelled && markSongDead(curSong.id));
+    return () => {
+      cancelled = true;
+    };
+  }, [curSong?.id]);
+  const songTrack: WrappedTrack | undefined =
+    curSong && songSrc?.id === curSong.id ? { src: songSrc.url, title: curSong.title, start: curSong.start, volume: 0.7 } : undefined;
+  const songLoading = useSongs && !songTrack;
+  // 2) YouTube links; when every link fails we drop to the file playlist / beat
   const ytTracks = useMemo(() => parseYoutubeLinks(youtubeLinks), [youtubeLinks]);
   const [ytDead, setYtDead] = useState(false);
-  const useYt = ytTracks.length > 0 && !ytDead;
+  const useYt = !useSongs && ytTracks.length > 0 && !ytDead;
+  // 3) mp3s listed in wrappedAssets.ts, 4) built-in beat
+  const track: WrappedTrack | undefined = useSongs ? songTrack : fileFailed ? undefined : WRAPPED_MUSIC_TRACKS[trackIdx];
   const [ytPlaying, setYtPlaying] = useState(false);
   const [ytTitle, setYtTitle] = useState('');
   const ytPlayingRef = useRef(false);
@@ -2536,7 +2561,10 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
   // play / pause whichever source is active
   useEffect(() => {
     const a = audioRef.current;
-    if (useYt) {
+    if (songLoading) {
+      wrappedBeat.stop();
+      a?.pause();
+    } else if (useYt) {
       wrappedBeat.stop();
       a?.pause();
       const yt = ytRef.current;
@@ -2558,7 +2586,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
       if (musicOn) wrappedBeat.start();
       else wrappedBeat.stop();
     }
-  }, [musicOn, track, useYt]);
+  }, [musicOn, track, useYt, songLoading]);
   useEffect(
     () => () => {
       wrappedBeat.stop();
@@ -2590,13 +2618,16 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
     if (a && track && !useYt && a.paused) a.play().catch(() => undefined);
   };
   const nextTrack = () => {
-    if (WRAPPED_MUSIC_TRACKS.length > 1) setTrackIdx((i) => (i + 1) % WRAPPED_MUSIC_TRACKS.length);
+    if (useSongs && liveSongs.length > 1) setSongIdx((i) => i + 1);
+    else if (!useSongs && WRAPPED_MUSIC_TRACKS.length > 1) setTrackIdx((i) => (i + 1) % WRAPPED_MUSIC_TRACKS.length);
     else if (audioRef.current) {
       audioRef.current.currentTime = track?.start || 0;
       void audioRef.current.play().catch(() => undefined);
     }
   };
-  const nowPlaying = useYt
+  const nowPlaying = songLoading
+    ? 'lagi muat lagu… ⏳'
+    : useYt
     ? ytPlaying
       ? ytTitle || 'lagu YouTube'
       : 'tap layar buat nyalain lagu 👆'
@@ -2693,6 +2724,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
       setExp({ phase: 'rec', p: 0, label: 'ngerekam video 🎬' });
       const res = await recordSlides(frames, {
         title: videoTitle,
+        song: songTrack ? { url: songTrack.src, start: songTrack.start || 0 } : undefined,
         signal,
         onProgress: (p) => setExp({ phase: 'rec', p, label: 'ngerekam video 🎬' }),
       });
@@ -2779,7 +2811,7 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
             if (track.start) a.currentTime = track.start;
           }}
           onEnded={nextTrack}
-          onError={() => setFileFailed(true)}
+          onError={() => (useSongs && curSong ? markSongDead(curSong.id) : setFileFailed(true))}
         />
       )}
 

@@ -1,0 +1,168 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Upload, Trash2, Play, Pause, Loader2 } from 'lucide-react';
+import {
+  deleteWrappedSong,
+  getWrappedSongUrl,
+  subscribeToWrappedSongs,
+  updateWrappedSong,
+  uploadWrappedSong,
+  WRAPPED_SONG_MAX_BYTES,
+  WrappedSong,
+} from '../services/firestoreSync';
+
+const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+/** Admin: upload mp3 files for the Wrapped reels (stored in Firestore, no GitHub, no YouTube). */
+export const WrappedSongUploads: React.FC = () => {
+  const [songs, setSongs] = useState<WrappedSong[]>([]);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [err, setErr] = useState('');
+  const [playing, setPlaying] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => subscribeToWrappedSongs(setSongs), []);
+  useEffect(() => () => audioRef.current?.pause(), []);
+
+  const onFile = async (f?: File | null) => {
+    if (!f) return;
+    setErr('');
+    if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|ogg|wav)$/i.test(f.name)) {
+      setErr('Itu bukan file lagu 😅 pilih file mp3.');
+      return;
+    }
+    if (f.size > WRAPPED_SONG_MAX_BYTES) {
+      setErr(`Kegedean (${mb(f.size)}). Maks ${mb(WRAPPED_SONG_MAX_BYTES)} — potong bagian reff-nya aja (1–2 menit).`);
+      return;
+    }
+    setProgress(0);
+    try {
+      await uploadWrappedSong(f, f.name.replace(/\.[^.]+$/, ''), setProgress);
+    } catch (e) {
+      setErr('Gagal upload: ' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const togglePreview = async (s: WrappedSong) => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (playing === s.id) {
+      a.pause();
+      setPlaying(null);
+      return;
+    }
+    try {
+      setLoadingId(s.id);
+      a.src = await getWrappedSongUrl(s);
+      a.currentTime = s.start || 0;
+      await a.play();
+      setPlaying(s.id);
+    } catch {
+      setErr('Lagu ini tidak bisa diputar di browser ini.');
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  const remove = async (s: WrappedSong) => {
+    if (!window.confirm(`Hapus lagu "${s.title}"?`)) return;
+    if (playing === s.id) {
+      audioRef.current?.pause();
+      setPlaying(null);
+    }
+    await deleteWrappedSong(s).catch((e) => setErr(String(e)));
+  };
+
+  return (
+    <section className="mb-5">
+      <h4 className="text-sm font-black text-[#F2EDE4]">📤 Upload lagu (mp3)</h4>
+      <p className="mb-2 mt-1 text-[11px] leading-relaxed text-[#9C948A]">
+        Paling aman: lagu disimpan di database website, jadi <b>bunyi di jaringan mana pun</b> (YouTube diblok juga aman) dan{' '}
+        <b>ikut masuk ke video share</b>. Maks {mb(WRAPPED_SONG_MAX_BYTES)} per lagu — potong bagian reff 1–2 menit aja. Kalau ada
+        lagu upload, link YouTube di bawah tidak dipakai.
+      </p>
+
+      <div className="space-y-1.5">
+        {songs.map((s) => (
+          <div key={s.id} className="flex items-center gap-2 rounded-lg border border-[#2A241F] bg-[#120F0D] p-2">
+            <button
+              onClick={() => togglePreview(s)}
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#E8B33D] text-[#161311]"
+              title="Dengerin"
+            >
+              {loadingId === s.id ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : playing === s.id ? (
+                <Pause size={14} />
+              ) : (
+                <Play size={14} />
+              )}
+            </button>
+            <div className="min-w-0 flex-1">
+              <input
+                defaultValue={s.title}
+                onBlur={(e) => {
+                  const t = e.target.value.trim();
+                  if (t && t !== s.title) void updateWrappedSong(s.id, { title: t });
+                }}
+                className="w-full truncate bg-transparent text-xs font-bold text-[#F2EDE4] outline-none focus:text-[#E8B33D]"
+                title="Klik buat ganti judul"
+              />
+              <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[#7A7268]">
+                <span>{mb(s.size)} · mulai dari detik</span>
+                <input
+                  type="number"
+                  min={0}
+                  defaultValue={s.start || 0}
+                  onBlur={(e) => {
+                    const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                    if (v !== (s.start || 0)) void updateWrappedSong(s.id, { start: v });
+                  }}
+                  className="w-12 rounded border border-[#332C25] bg-[#1B1714] px-1 text-[10px] text-[#F2EDE4] outline-none focus:border-[#E8B33D]"
+                />
+              </div>
+            </div>
+            <button
+              onClick={() => remove(s)}
+              className="shrink-0 cursor-pointer rounded border border-[#332C25] p-1.5 text-red-400 hover:bg-white/5"
+              title="Hapus lagu"
+            >
+              <Trash2 size={13} />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      <button
+        onClick={() => fileRef.current?.click()}
+        disabled={progress !== null}
+        className="mt-2 flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#E8B33D]/60 bg-[#E8B33D]/10 px-3 py-2.5 text-xs font-black text-[#E8B33D] hover:bg-[#E8B33D]/20 disabled:cursor-wait"
+      >
+        {progress !== null ? (
+          <>
+            <Loader2 size={14} className="animate-spin" /> Upload… {Math.round(progress * 100)}%
+          </>
+        ) : (
+          <>
+            <Upload size={14} /> Upload mp3
+          </>
+        )}
+      </button>
+      <input
+        ref={fileRef}
+        type="file"
+        accept="audio/*,.mp3"
+        className="hidden"
+        onChange={(e) => {
+          void onFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      {err && <p className="mt-1 text-[11px] text-red-400">{err}</p>}
+      <audio ref={audioRef} onEnded={() => setPlaying(null)} className="hidden" />
+    </section>
+  );
+};

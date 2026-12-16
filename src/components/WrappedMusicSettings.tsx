@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Music, X, Check, AlertTriangle, Clapperboard, Image as ImageIcon } from 'lucide-react';
 import { WrappedImageSettings, WrappedPlayerOption } from './WrappedImageSettings';
+import { WrappedSongUploads } from './WrappedSongUploads';
 import { subscribeToWrappedMusic, syncWrappedMusicToFirestore } from '../services/firestoreSync';
 import { parseYoutubeLink } from '../utils/wrappedYoutube';
 
@@ -73,7 +74,7 @@ export const WrappedMusicSettings: React.FC<{ players?: WrappedPlayerOption[] }>
             </div>
             <div className="mb-4 flex gap-1 rounded-lg bg-[#120F0D] p-1 text-xs font-bold">
               {([
-                ['music', <Music key="m" size={13} />, `Lagu${saved.length ? ` (${saved.length})` : ''}`],
+                ['music', <Music key="m" size={13} />, 'Lagu'],
                 ['images', <ImageIcon key="i" size={13} />, 'Foto Pemain & Gambar'],
               ] as const).map(([k, icon, label]) => (
                 <button
@@ -91,7 +92,9 @@ export const WrappedMusicSettings: React.FC<{ players?: WrappedPlayerOption[] }>
               <WrappedImageSettings players={players} />
             ) : (
               <>
-            <p className="mb-3 text-xs leading-relaxed text-[#9C948A]">
+            <WrappedSongUploads />
+            <h4 className="text-sm font-black text-[#F2EDE4]">▶️ Atau pakai link YouTube</h4>
+            <p className="mb-3 mt-1 text-xs leading-relaxed text-[#9C948A]">
               Tempel link YouTube / YouTube Music, <b>satu link per baris</b>. Lagu diputar acak &amp; nyambung terus selama
               Wrapped dibuka. Mau mulai dari detik tertentu? Pakai link dengan <code>?t=45</code> (klik kanan video → "Salin URL
               video pada waktu saat ini"). Kalau semua link gagal diputar, otomatis pakai beat phonk bawaan.

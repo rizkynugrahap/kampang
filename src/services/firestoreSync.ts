@@ -295,6 +295,115 @@ export async function setWrappedMediaSlot(kind: 'bg' | 'photo', key: string, url
     });
 }
 
+// ----------------- SEASON WRAPPED SONGS (uploaded mp3, stored in chunks) -----------------
+
+/** Metadata doc in collection wrapped_songs; the audio itself (base64) lives in wrapped_songs/{id}/parts/{i}. */
+export interface WrappedSong {
+  id: string;
+  title: string;
+  mime: string;
+  size: number;
+  totalParts: number;
+  /** start playback from this second (jump to the chorus) */
+  start?: number;
+  createdAt?: string;
+}
+
+const SONG_CHUNK = 700_000; // characters of base64 per part doc (Firestore doc limit is 1 MiB)
+export const WRAPPED_SONG_MAX_BYTES = 6 * 1024 * 1024;
+
+export function subscribeToWrappedSongs(callback: (songs: WrappedSong[]) => void): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'wrapped_songs'),
+    (snap) => {
+      const songs: WrappedSong[] = [];
+      snap.forEach((d) => {
+        const v = d.data() as Partial<WrappedSong> & { ready?: boolean };
+        if (v.ready === false || !v.totalParts) return; // still uploading
+        songs.push({
+          id: d.id,
+          title: v.title || 'Lagu',
+          mime: v.mime || 'audio/mpeg',
+          size: v.size || 0,
+          totalParts: v.totalParts,
+          start: v.start || 0,
+          createdAt: v.createdAt,
+        });
+      });
+      songs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      callback(songs);
+    },
+    (err) => {
+      console.warn('Firestore wrapped songs subscription error:', err);
+      callback([]);
+    }
+  );
+}
+
+function fileToBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+export async function uploadWrappedSong(
+  file: File,
+  title: string,
+  onProgress?: (p: number) => void
+): Promise<void> {
+  if (file.size > WRAPPED_SONG_MAX_BYTES) throw new Error('File terlalu besar (maks 6 MB)');
+  const b64 = await fileToBase64(file);
+  const totalParts = Math.ceil(b64.length / SONG_CHUNK);
+  const ref = doc(collection(db, 'wrapped_songs'));
+  const now = new Date().toISOString();
+  // invisible to players until every part is written
+  await setDoc(ref, { title, mime: file.type || 'audio/mpeg', size: file.size, totalParts, start: 0, ready: false, createdAt: now });
+  for (let i = 0; i < totalParts; i++) {
+    await setDoc(doc(db, 'wrapped_songs', ref.id, 'parts', String(i)), {
+      index: i,
+      data: b64.slice(i * SONG_CHUNK, (i + 1) * SONG_CHUNK),
+    });
+    onProgress?.((i + 1) / totalParts);
+  }
+  await updateDoc(ref, { ready: true, updatedAt: new Date().toISOString() });
+}
+
+export async function updateWrappedSong(id: string, patch: { title?: string; start?: number }): Promise<void> {
+  await updateDoc(doc(db, 'wrapped_songs', id), { ...patch, updatedAt: new Date().toISOString() });
+}
+
+export async function deleteWrappedSong(song: Pick<WrappedSong, 'id' | 'totalParts'>): Promise<void> {
+  await deleteDoc(doc(db, 'wrapped_songs', song.id));
+  for (let i = 0; i < song.totalParts; i++) {
+    await deleteDoc(doc(db, 'wrapped_songs', song.id, 'parts', String(i))).catch(() => undefined);
+  }
+}
+
+const songUrlCache = new Map<string, Promise<string>>();
+
+/** Download a song's parts and return a blob: URL (cached for the page's lifetime). */
+export function getWrappedSongUrl(song: Pick<WrappedSong, 'id' | 'totalParts' | 'mime'>): Promise<string> {
+  const hit = songUrlCache.get(song.id);
+  if (hit) return hit;
+  const p = (async () => {
+    const parts = await Promise.all(
+      Array.from({ length: song.totalParts }, (_, i) => getDoc(doc(db, 'wrapped_songs', song.id, 'parts', String(i))))
+    );
+    const b64 = parts.map((d) => (d.exists() ? String(d.data().data || '') : '')).join('');
+    if (!b64) throw new Error('lagu kosong');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: song.mime || 'audio/mpeg' }));
+  })();
+  songUrlCache.set(song.id, p);
+  p.catch(() => songUrlCache.delete(song.id));
+  return p;
+}
+
 // ----------------- WRITE & MUTATION METHODS -----------------
 
 export async function syncPlayerToFirestore(player: Player): Promise<void> {
