@@ -2085,6 +2085,8 @@ export interface SeasonWrappedProps {
   currentPlayerName?: string;
   /** Jump straight into one player's personal Wrapped. */
   initialPlayer?: string;
+  /** Start at the "pick a player" screen (also used when initialPlayer has no matches this season). */
+  initialPicker?: boolean;
   /** YouTube links (admin-set) used as background music; played by a hidden player. */
   youtubeLinks?: string[];
   /** Admin-set backgrounds / player photos. */
@@ -2271,10 +2273,16 @@ type Mode = { kind: 'season' } | { kind: 'player'; name: string } | { kind: 'pic
 
 const AFTER_ANSWER_MS = 2600;
 
-export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, youtubeLinks, media, onClose }) => {
+export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, currentPlayerName, initialPlayer, initialPicker, youtubeLinks, media, onClose }) => {
   const seasonData = useMemo(() => buildSeasonWrapped(season, matches), [season, matches]);
   const wrappedPlayers = useMemo(() => listWrappedPlayers(matches), [matches]);
-  const [mode, setMode] = useState<Mode>(initialPlayer ? { kind: 'player', name: initialPlayer } : { kind: 'season' });
+  const [mode, setMode] = useState<Mode>(() => {
+    const want = initialPlayer?.trim().toLowerCase();
+    const found = want ? wrappedPlayers.find((p) => p.name.trim().toLowerCase() === want) : undefined;
+    if (found) return { kind: 'player', name: found.name };
+    if (initialPicker || initialPlayer) return { kind: 'picker' };
+    return { kind: 'season' };
+  });
 
   const playerData = useMemo(
     () => (mode.kind === 'player' ? buildPlayerWrapped(season, matches, mode.name) : null),

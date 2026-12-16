@@ -26,6 +26,7 @@ import {
   LayoutGrid,
   Table,
   Clapperboard,
+  UserRound,
 } from 'lucide-react';
 import {
   LagaAmalSeasonData,
@@ -41,6 +42,7 @@ import { syncLagaAmalToFirestore } from '../services/firestoreSync';
 import { teamDisplayName } from '../utils/teamLabels';
 import { openSeasonWrapped } from './SeasonWrappedLauncher';
 import { WrappedMusicSettings } from './WrappedMusicSettings';
+import { usePlayerAuth } from '../contexts/PlayerAuthContext';
 
 type SubTab = 'standings' | 'heroPicks' | 'heroPool' | 'matchLogs';
 type SortField = 'score' | 'mvp' | 'antam' | 'silver' | 'coklat' | 'matches' | 'winRate' | 'avgScore';
@@ -181,6 +183,7 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
       (currentSeason.id === activeSeasonId || (!activeSeasonId && currentSeason.isActive))
   );
 
+  const { session: playerSession } = usePlayerAuth();
   const [activeSubTab, setActiveSubTab] = useState<SubTab>('standings');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPlayerFilter, setSelectedPlayerFilter] = useState<string>('all');
@@ -572,6 +575,23 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
               >
                 <Clapperboard size={14} />
                 <span>Season Wrapped</span>
+              </button>
+            )}
+            {currentSeason.id && (
+              <button
+                id="btn-open-my-wrapped"
+                onClick={() =>
+                  openSeasonWrapped(currentSeason.id, playerSession?.isLoggedIn ? playerSession.playerName : undefined, { pick: true })
+                }
+                className="flex items-center gap-1.5 rounded-lg border border-[#E8B33D]/60 bg-[#E8B33D]/10 px-3 py-2 text-xs font-black text-[#E8B33D] hover:bg-[#E8B33D]/20 transition cursor-pointer"
+                title={
+                  playerSession?.isLoggedIn
+                    ? `Langsung buka Wrapped pribadi ${playerSession.playerName}`
+                    : 'Pilih pemain & langsung buka Wrapped pribadinya'
+                }
+              >
+                <UserRound size={14} />
+                <span>{playerSession?.isLoggedIn ? 'Wrapped Saya' : 'Wrapped Pemain'}</span>
               </button>
             )}
 
@@ -1132,8 +1152,24 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
                         <PlayerAvatar name={player.nickname} avatarUrl={player.avatar_url} size="sm" />
 
                         <div className="min-w-0">
-                          <div className="font-black text-sm text-[#F2EDE4] truncate group-hover:text-[#E8B33D]">
-                            {player.nickname}
+                          <div className="flex items-center gap-1">
+                            <div className="font-black text-sm text-[#F2EDE4] truncate group-hover:text-[#E8B33D]">
+                              {player.nickname}
+                            </div>
+                            {currentSeason.id && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSeasonWrapped(currentSeason.id, player.nickname);
+                                }}
+                                className="shrink-0 cursor-pointer rounded p-0.5 text-[#9C948A] opacity-70 hover:bg-[#E8B33D]/15 hover:text-[#E8B33D] hover:opacity-100"
+                                title={`Lihat Wrapped ${player.nickname}`}
+                                aria-label={`Lihat Wrapped ${player.nickname}`}
+                              >
+                                <Clapperboard size={13} />
+                              </button>
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5 text-[10px] text-[#9C948A]">
                             <span className="truncate">{player.tier || 'Sepuh Pantos'}</span>
@@ -1316,6 +1352,20 @@ export const LagaAmalView: React.FC<LagaAmalViewProps> = ({
                                 {player.nickname}
                               </span>
                             </div>
+                            {currentSeason.id && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSeasonWrapped(currentSeason.id, player.nickname);
+                                }}
+                                className="shrink-0 cursor-pointer rounded p-0.5 text-[#9C948A] opacity-70 hover:bg-[#E8B33D]/15 hover:text-[#E8B33D] hover:opacity-100"
+                                title={`Lihat Wrapped ${player.nickname}`}
+                                aria-label={`Lihat Wrapped ${player.nickname}`}
+                              >
+                                <Clapperboard size={13} />
+                              </button>
+                            )}
                           </div>
                         </td>
 

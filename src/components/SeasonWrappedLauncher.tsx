@@ -11,8 +11,13 @@ import { subscribeToWrappedMedia, subscribeToWrappedMusic, WrappedMedia } from '
 /** Fire this from anywhere to open the Wrapped reels. */
 export const OPEN_WRAPPED_EVENT = 'pantos-open-wrapped';
 
-export function openSeasonWrapped(seasonId: string, player?: string) {
-  window.dispatchEvent(new CustomEvent(OPEN_WRAPPED_EVENT, { detail: { seasonId, player } }));
+/**
+ * Open the Wrapped reels.
+ *  - player: jump straight into that player's personal Wrapped
+ *  - opts.pick: start at the "pick a player" screen (used when player is unknown / not in the season)
+ */
+export function openSeasonWrapped(seasonId: string, player?: string, opts?: { pick?: boolean }) {
+  window.dispatchEvent(new CustomEvent(OPEN_WRAPPED_EVENT, { detail: { seasonId, player, pick: opts?.pick } }));
 }
 
 const seenKey = (seasonId: string) => `pantos_wrapped_seen_${seasonId}`;
@@ -31,7 +36,7 @@ interface Props {
  */
 export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => {
   const { session } = usePlayerAuth();
-  const [open, setOpen] = useState<{ seasonId: string; player?: string } | null>(null);
+  const [open, setOpen] = useState<{ seasonId: string; player?: string; pick?: boolean } | null>(null);
   const [pillDismissed, setPillDismissed] = useState(false);
   const [youtubeLinks, setYoutubeLinks] = useState<string[]>([]);
   useEffect(() => subscribeToWrappedMusic(setYoutubeLinks), []);
@@ -68,10 +73,10 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
   // Manual open from anywhere in the app
   useEffect(() => {
     const handler = (e: Event) => {
-      const d = (e as CustomEvent<{ seasonId: string; player?: string }>).detail;
+      const d = (e as CustomEvent<{ seasonId: string; player?: string; pick?: boolean }>).detail;
       if (d?.seasonId) {
         safeSetItem(seenKey(d.seasonId), new Date().toISOString());
-        setOpen({ seasonId: d.seasonId, player: d.player });
+        setOpen({ seasonId: d.seasonId, player: d.player, pick: d.pick });
       }
     };
     window.addEventListener(OPEN_WRAPPED_EVENT, handler);
@@ -111,6 +116,7 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
           season={openSeason}
           matches={openMatches}
           initialPlayer={open.player}
+          initialPicker={open.pick}
           youtubeLinks={youtubeLinks}
           media={media}
           currentPlayerName={session?.isLoggedIn ? session.playerName : undefined}
