@@ -749,7 +749,9 @@ app.post('/api/matches', async (req, res) => {
       return res.status(400).json({ error: 'Data tim dan pemain belum lengkap' });
     }
 
+    // Match numbers restart every season — only this season's matches count.
     const validIds = (store.matches || [])
+      .filter((m) => !season || m.season === season)
       .map((m) => Number(m.id))
       .filter((id) => !isNaN(id) && id > 0 && id < 1000000);
 
@@ -857,8 +859,13 @@ app.put('/api/matches/:id', (req, res) => {
 // DELETE /api/matches/:id
 app.delete('/api/matches/:id', (req, res) => {
   const matchId = Number(req.params.id);
+  // Match numbers repeat across seasons — narrow by season when given.
+  const season = typeof req.query.season === 'string' ? req.query.season : '';
   const beforeLen = store.matches.length;
-  store.matches = store.matches.filter((m) => m.id !== matchId && String(m.id) !== String(req.params.id));
+  store.matches = store.matches.filter(
+    (m) =>
+      !((m.id === matchId || String(m.id) === String(req.params.id)) && (!season || m.season === season))
+  );
   if (store.matches.length !== beforeLen) {
     saveStore(store);
   }

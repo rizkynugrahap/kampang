@@ -3,7 +3,7 @@ import { X, Save, AlertTriangle, Trash2, Plus } from 'lucide-react';
 import { Match, MatchPlayerDetail, Medal, Hero, MatchType, Player, LagaAmalSeasonData } from '../types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { SearchableHeroSelect } from './SearchableHeroSelect';
-import { getMatchDisplayNumber, calculateNextMatchNumber } from '../utils/matchSequence';
+import { getMatchDisplayNumber, calculateNextMatchNumber, isSameMatch } from '../utils/matchSequence';
 import { sortSeasonsDescending } from '../utils/seasonCalculations';
 
 const MAX_PLAYERS_PER_TEAM = 5;
@@ -104,7 +104,7 @@ export const EditMatchModal: React.FC<EditMatchModalProps> = ({
     // guaranteed-free number for the target season (admin can still edit
     // it manually below).
     const suggested = calculateNextMatchNumber(
-      matches.filter((m) => m.id !== match.id),
+      matches.filter((m) => !isSameMatch(m, match)),
       newSeasonId,
       seasons
     );

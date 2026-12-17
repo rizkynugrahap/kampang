@@ -309,8 +309,17 @@ export async function updateMatchResultSystemMessage(
  * Remove match result announcement when a match is deleted
  */
 export async function removeMatchResultSystemMessage(
-  matchId: string | number
+  matchId: string | number,
+  seasonName?: string
 ): Promise<void> {
+  // Match numbers repeat across seasons: when the season is known, only the
+  // announcement of that season's match is removed.
+  const seasonNum = seasonName?.match(/(\d+)/)?.[1];
+  const sameSeason = (msgSeason?: string) => {
+    if (!seasonName || !msgSeason) return true;
+    const msgNum = msgSeason.match(/(\d+)/)?.[1];
+    return seasonNum && msgNum ? seasonNum === msgNum : msgSeason === seasonName;
+  };
   const currentMessages = getLocalMessages();
   const toDelete: string[] = [];
 
@@ -318,7 +327,8 @@ export async function removeMatchResultSystemMessage(
     if (
       msg.isSystem &&
       msg.systemType === 'match_result' &&
-      String(msg.matchData?.matchId) === String(matchId)
+      String(msg.matchData?.matchId) === String(matchId) &&
+      sameSeason(msg.matchData?.seasonName)
     ) {
       toDelete.push(msg.id);
       return false;

@@ -19,7 +19,7 @@ interface MatchDetailModalProps {
   onClose: () => void;
   onReanalyze?: (matchId: number, season?: string) => Promise<void>;
   onReanalyzeMatch?: (matchId: number, season?: string) => Promise<void>;
-  onDeleteMatch?: (matchId: number) => void | Promise<void>;
+  onDeleteMatch?: (matchId: number, matchSeason?: string) => void | Promise<void>;
   onEditMatch?: (originalMatch: Match, updates: EditMatchSaveData) => Promise<boolean>;
   onSelectPlayer?: (name: string) => void;
 }
@@ -70,7 +70,7 @@ export const MatchDetailModal: React.FC<MatchDetailModalProps> = ({
     if (!onDeleteMatch) return;
     setIsDeleting(true);
     try {
-      await onDeleteMatch(match.id);
+      await onDeleteMatch(match.id, match.season);
       onClose();
     } catch (e) {
       console.warn('Error in modal delete match:', e);

@@ -1,7 +1,45 @@
 import { Match, LagaAmalSeasonData } from '../types';
 
+const extractSeasonNumber = (s?: string) => s?.match(/(\d+)/)?.[1];
+
+/**
+ * True when two season labels/ids refer to the same season. Labels vary
+ * ("KLASEMEN LAGA AMAL - S43", "Season 43", "s43"), so they are compared by
+ * their season number, falling back to a case-insensitive exact match.
+ */
+export function isSameSeason(a?: string, b?: string): boolean {
+  if (!a || !b) return false;
+  const na = extractSeasonNumber(a);
+  const nb = extractSeasonNumber(b);
+  if (na && nb) return na === nb;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/**
+ * True when two matches are the same match: same number in the same season.
+ * Matches without a season fall back to comparing numbers only.
+ */
+export function isSameMatch(
+  a: { id: number | string; season?: string },
+  b: { id: number | string; season?: string }
+): boolean {
+  if (String(a.id) !== String(b.id)) return false;
+  if (!a.season || !b.season) return true;
+  return a.season === b.season || isSameSeason(a.season, b.season);
+}
+
+/** True when `match` belongs to `season` (by its title or id). */
+export function matchBelongsToSeason(
+  match: { season?: string },
+  season: { id: string; title?: string }
+): boolean {
+  return isSameSeason(match.season, season.title) || isSameSeason(match.season, season.id);
+}
+
 /**
  * Calculates the next sequential match number for a new match.
+ * Match numbers restart at 1 every season, so when a season is given only
+ * that season's matches are counted.
  * Prevents timestamp-based runaway IDs (> 1,000,000).
  */
 export function calculateNextMatchNumber(
@@ -10,6 +48,10 @@ export function calculateNextMatchNumber(
   seasons: LagaAmalSeasonData[] = []
 ): number {
   let highest = 0;
+  const selectedSeason =
+    selectedSeasonId && seasons.length > 0
+      ? seasons.find((s) => s.id === selectedSeasonId)
+      : undefined;
 
   // 1. Check selected season matchLogs if available
   if (selectedSeasonId && seasons.length > 0) {
@@ -38,8 +80,12 @@ export function calculateNextMatchNumber(
     }
   }
 
-  // 2. Check matches array
-  for (const m of matches) {
+  // 2. Check matches array — only the selected season's matches, since the
+  // number restarts every season. Without a known season, count them all.
+  const relevantMatches = selectedSeason
+    ? matches.filter((m) => matchBelongsToSeason(m, selectedSeason))
+    : matches;
+  for (const m of relevantMatches) {
     const idNum = Number(m.id);
     if (!isNaN(idNum) && idNum > 0 && idNum < 1000000) {
       if (idNum > highest) {

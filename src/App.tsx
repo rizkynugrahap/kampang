@@ -79,7 +79,7 @@ import { saveCustomPlayerAvatar, normalizeImageUrl, registerKnownPlayerAvatars }
 import { generateHeuristicMatchAnalysis } from './utils/matchAnalysis';
 import { generateHeuristicPlayerJulukan } from './utils/julukan';
 import { getPlayerTopHeroes } from './utils/stats';
-import { sanitizeMatches } from './utils/matchSequence';
+import { sanitizeMatches, isSameMatch, isSameSeason } from './utils/matchSequence';
 import { buildMatchRowId } from './utils/matchRowId';
 import { safeSetItem, safeGetItem, safeRemoveItem } from './utils/storage';
 
@@ -774,8 +774,10 @@ export default function App() {
   const handleSaveMatch = async (matchPayload: any): Promise<boolean> => {
     let savedMatch: Match;
 
-    // Calculate reliable sequential ID (< 1,000,000)
+    // Calculate reliable sequential ID (< 1,000,000). Match numbers restart
+    // every season, so only this season's matches count.
     const validMatchIds = matches
+      .filter((m) => !matchPayload.season || isSameSeason(m.season, matchPayload.season))
       .map((m) => Number(m.id))
       .filter((id) => !isNaN(id) && id > 0 && id < 1000000);
     const targetId =
@@ -815,7 +817,7 @@ export default function App() {
 
       // Update local matches
       setMatches((prev) => {
-        const next = [savedMatch, ...prev.filter((m) => m.id !== savedMatch.id)];
+        const next = [savedMatch, ...prev.filter((m) => !isSameMatch(m, savedMatch))];
         safeSetItem('pantos_matches_cache', JSON.stringify(next));
         return next;
       });
@@ -828,7 +830,7 @@ export default function App() {
         ...matchPayload,
         ai_analysis: generateHeuristicMatchAnalysis(matchPayload, matches.slice(0, 10)),
       };
-      setMatches((prev) => [savedMatch, ...prev.filter((m) => m.id !== savedMatch.id)]);
+      setMatches((prev) => [savedMatch, ...prev.filter((m) => !isSameMatch(m, savedMatch))]);
     }
 
     // Apply match to active season (local + backend cache) regardless of
@@ -947,7 +949,11 @@ export default function App() {
   };
 
   // Delete match
-  const handleDeleteMatch = async (matchId: number) => {
+  // Match numbers repeat across seasons, so a match is identified by its
+  // number AND its season (when the season is known).
+  const handleDeleteMatch = async (matchId: number, matchSeason?: string) => {
+    const isTarget = (m: Match) =>
+      m.id === matchId && (!matchSeason || m.season === matchSeason);
     if (!isAdmin) {
       setIsLoginModalOpen(true);
       return;
@@ -958,30 +964,33 @@ export default function App() {
 
       // Find the match first — its season is needed to locate the right
       // season-namespaced Firestore row (see buildMatchRowId).
-      const deletedMatch = matches.find((m) => m.id === matchId);
+      const deletedMatch = matches.find(isTarget);
 
       // 1. Delete from Firestore so it doesn't reappear on snapshot/refresh
       await deleteMatchFromFirestore(deletedMatch || matchId);
 
       // 2. Delete from backend server
-      fetch(`/api/matches/${matchId}`, { method: 'DELETE' }).catch((e) =>
+      fetch(
+        `/api/matches/${matchId}${matchSeason ? `?season=${encodeURIComponent(matchSeason)}` : ''}`,
+        { method: 'DELETE' }
+      ).catch((e) =>
         console.warn('Backend delete match sync:', e)
       );
 
       // 3. Remove match result announcement from Community Chat
       try {
-        await removeMatchResultSystemMessage(matchId);
+        await removeMatchResultSystemMessage(matchId, matchSeason);
       } catch (chatErr) {
         console.warn('Could not remove match announcement in chat:', chatErr);
       }
 
       // 4. Update local matches state
       setMatches((prev) => {
-        const next = prev.filter((m) => m.id !== matchId);
+        const next = prev.filter((m) => !isTarget(m));
         safeSetItem('pantos_matches_cache', JSON.stringify(next));
         return next;
       });
-      if (selectedMatch && selectedMatch.id === matchId) {
+      if (selectedMatch && isTarget(selectedMatch)) {
         setSelectedMatch(null);
       }
 
@@ -1020,11 +1029,11 @@ export default function App() {
         `Pertandingan dihapus dari tampilan, namun gagal di Firestore: ${err?.message || 'Koneksi terputus'}.`
       );
       setMatches((prev) => {
-        const next = prev.filter((m) => m.id !== matchId);
+        const next = prev.filter((m) => !isTarget(m));
         safeSetItem('pantos_matches_cache', JSON.stringify(next));
         return next;
       });
-      if (selectedMatch && selectedMatch.id === matchId) {
+      if (selectedMatch && isTarget(selectedMatch)) {
         setSelectedMatch(null);
       }
     } finally {
@@ -2520,7 +2529,7 @@ export default function App() {
           seasons={seasons}
           matches={matches}
           onClose={() => setSelectedMatch(null)}
-          onDeleteMatch={(id) => handleDeleteMatch(id)}
+          onDeleteMatch={(id, season) => handleDeleteMatch(id, season)}
           onEditMatch={handleEditMatch}
           onReanalyzeMatch={(id, s) => handleAnalyzeMatch(id, s || selectedMatch?.season)}
           onSelectPlayer={(name) => {

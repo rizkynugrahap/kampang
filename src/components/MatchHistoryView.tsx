@@ -31,7 +31,7 @@ interface MatchHistoryViewProps {
   onSetActiveSeason?: (seasonId: string) => void;
   matches: Match[];
   onSelectMatch: (match: Match) => void;
-  onDeleteMatch?: (matchId: number) => void;
+  onDeleteMatch?: (matchId: number, matchSeason?: string) => void;
   onEditMatch?: (originalMatch: Match, updates: EditMatchSaveData) => Promise<boolean>;
   onReanalyzeMatch?: (matchId: number, season?: string) => Promise<void>;
   heroes?: Hero[];
@@ -299,7 +299,7 @@ export const MatchHistoryView: React.FC<MatchHistoryViewProps> = ({
                     {isAdmin && onDeleteMatch && (
                       <button
                         type="button"
-                        onClick={() => onDeleteMatch(match.id)}
+                        onClick={() => onDeleteMatch(match.id, match.season)}
                         className="p-1.5 text-[#9C948A] hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
                         title="Hapus Pertandingan"
                       >
