@@ -134,4 +134,5 @@ export const MLBB_HEROES: Hero[] = [
   { id: 131, name: 'Sora', role_primary: 'Fighter', role_secondary: 'Assassin', avatar_url: 'https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/c/cc/Hero1311-icon.png' },
   { id: 132, name: 'Marcel', role_primary: 'Support', role_secondary: 'Mage', avatar_url: 'https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/e/ee/Hero1321-icon.png' },
   { id: 133, name: 'Hirara', role_primary: 'Assassin', role_secondary: 'Fighter', avatar_url: 'https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/0/02/Hero1331-icon.png' },
+  { id: 134, name: 'Dori', role_primary: 'Mage', avatar_url: 'https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/f/f7/Hero1341-portrait.png&w=150&h=150&fit=cover&a=top' },
 ];
