@@ -139,6 +139,7 @@ export const MLBB_OFFICIAL_HERO_ICONS: Record<string, string> = {
   "zhuxin": "https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/0/05/Hero1251-icon.png",
   "zilong": "https://akmwebstatic.yuanzhanapp.com/web/madmin/image_3bbb2c2b8a78d0d63ecd62d74048fcf4.jpg",
   "zetian": "https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/5/5c/Hero1291-icon.png",
+  "dori": "https://images.weserv.nl/?url=static.wikia.nocookie.net/mobile-legends/images/f/f7/Hero1341-portrait.png&w=150&h=150&fit=cover&a=top",
 };
 
 /**
