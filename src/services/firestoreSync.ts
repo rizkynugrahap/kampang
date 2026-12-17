@@ -440,8 +440,27 @@ export async function syncMatchesBatchToFirestore(matches: Match[]): Promise<voi
   );
 }
 
+/**
+ * Profile photos uploaded from a phone are base64 `data:` URLs (some are 100–220 KB). They already live in the
+ * `players` collection, and every device copies them back into the season's players on load — so storing them
+ * again inside each season doc only pushed it past Firestore's 1 MiB document limit (S42 hit 1.06 MB).
+ * Keep normal http(s) avatar links, drop the inline images.
+ */
+function slimSeason(season: LagaAmalSeasonData): LagaAmalSeasonData {
+  return {
+    ...season,
+    players: (season.players || []).map((p) => {
+      if (typeof p.avatar_url === 'string' && p.avatar_url.startsWith('data:')) {
+        const { avatar_url: _inline, ...rest } = p;
+        return rest;
+      }
+      return p;
+    }),
+  };
+}
+
 export async function syncLagaAmalToFirestore(season: LagaAmalSeasonData): Promise<void> {
-  await setDoc(doc(db, 'laga_amal_seasons', String(season.id)), sanitizeForFirestore(season), {
+  await setDoc(doc(db, 'laga_amal_seasons', String(season.id)), sanitizeForFirestore(slimSeason(season)), {
     merge: true,
   });
 }
@@ -452,7 +471,7 @@ export async function syncSeasonsBatchToFirestore(seasons: LagaAmalSeasonData[])
   seasons.forEach((s) => byId.set(String(s.id), s));
   await commitInChunks(
     Array.from(byId.entries()).map(([id, s]) => (b) =>
-      b.set(doc(db, 'laga_amal_seasons', id), sanitizeForFirestore(s), { merge: true })
+      b.set(doc(db, 'laga_amal_seasons', id), sanitizeForFirestore(slimSeason(s)), { merge: true })
     )
   );
 }

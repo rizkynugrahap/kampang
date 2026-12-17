@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Trophy,
   ClipboardList,
@@ -175,6 +175,10 @@ export default function App() {
   const [players, setPlayers] = useState<Player[]>(() =>
     deduplicatePlayers(buildPlayersFromSeason(activeSeason))
   );
+  // Season docs no longer store base64 profile photos (Firestore 1 MiB doc limit) — the season snapshot
+  // handler refills them from the players list through this ref.
+  const playersRef = useRef(players);
+  playersRef.current = players;
 
   // Tier ("Ubah Badge & Tier"), status ("badge" Aktif/Cabutan), julukan, and
   // custom avatar are admin-set fields that live only in Firestore's
@@ -554,7 +558,19 @@ export default function App() {
     const unsubLagaAmal = subscribeToLagaAmal(
       (remoteSeasons) => {
         if (remoteSeasons && remoteSeasons.length > 0) {
-          const sorted = sortSeasonsDescending(remoteSeasons);
+          const avatarOf = new Map(
+            playersRef.current
+              .filter((p) => p.name && p.avatar_url)
+              .map((p) => [p.name.toLowerCase(), p.avatar_url as string])
+          );
+          const withAvatars = remoteSeasons.map((s) => ({
+            ...s,
+            players: (s.players || []).map((sp) => {
+              const a = sp.avatar_url ? undefined : avatarOf.get(String(sp.nickname || '').toLowerCase());
+              return a ? { ...sp, avatar_url: a } : sp;
+            }),
+          }));
+          const sorted = sortSeasonsDescending(withAvatars);
           setSeasons(sorted);
           safeSetItem('pantos_seasons_cache', JSON.stringify(sorted));
           setLastSyncedAt(new Date());
