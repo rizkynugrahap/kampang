@@ -212,8 +212,10 @@ const CountUp: React.FC<{ to: number; decimals?: number; duration?: number; suff
   suffix = '',
   delay = 0,
 }) => {
-  const [v, setV] = useState(0);
+  const exporting = useContext(ExportCtx);
+  const [v, setV] = useState(exporting ? to : 0);
   useEffect(() => {
+    if (exporting) return; // the video replays the count from data-count
     let raf = 0;
     let start = 0;
     const tick = (t: number) => {
@@ -224,13 +226,10 @@ const CountUp: React.FC<{ to: number; decimals?: number; duration?: number; suff
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [to, duration, delay]);
-  return (
-    <>
-      {v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}
-      {suffix}
-    </>
-  );
+  }, [to, duration, delay, exporting]);
+  const text = v.toLocaleString('id-ID', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) + suffix;
+  if (exporting) return <span data-count={JSON.stringify({ to, decimals, suffix, delay, duration: duration / 1000 })}>{text}</span>;
+  return <>{text}</>;
 };
 
 const Sticker: React.FC<{
@@ -2729,12 +2728,13 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
         setExp({ phase: 'snap', p: i / els.length, label: `motret slide ${i + 1}/${els.length} 📸` });
         const boom = Boolean(exportSlides[i]?.sound?.some((x) => x.name === 'boom'));
         try {
-          const { canvas, layers } = await snapshotLayers(els[i]);
+          const { canvas, layers, counts } = await snapshotLayers(els[i]);
           const first = i === 0;
           const last = i === els.length - 1;
           const base = first ? 3 : last ? 3.6 : 2.7;
-          const seconds = layers.length ? Math.min(6.5, Math.max(base, slideAnimationEnd(layers) + 1.7)) : base;
-          frames.push({ canvas, layers, boom, seconds });
+          const animated = layers.length || counts.length;
+          const seconds = animated ? Math.min(6.5, Math.max(base, slideAnimationEnd(layers, counts) + 1.7)) : base;
+          frames.push({ canvas, layers, counts, boom, seconds });
         } catch {
           frames.push({ canvas: await snapshotSlide(els[i]), boom });
         }

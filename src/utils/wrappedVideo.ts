@@ -22,12 +22,23 @@ export interface VideoLayer {
   kind: string;
   /** seconds after the slide starts */
   delay: number;
+  /** count-up numbers inside this element, replayed within its transform */
+  counts?: VideoCount[];
+}
+
+/** A number that counts up: one cut-out per step (0 → final), each with its own position in video pixels. */
+export interface VideoCount {
+  frames: { canvas: HTMLCanvasElement; x: number; y: number }[];
+  delay: number;
+  duration: number;
 }
 
 export interface VideoSlide {
   /** the slide with its animated elements hidden (or the whole slide when there are none) */
   canvas: HTMLCanvasElement;
   layers?: VideoLayer[];
+  /** count-up numbers that sit outside any animated element */
+  counts?: VideoCount[];
   /** flash + punch-in on entry */
   boom?: boolean;
   seconds?: number;
@@ -172,21 +183,42 @@ export async function finalizeVideo(blob: Blob): Promise<VideoResult | null> {
  * element (marked data-wa) hidden, then one transparent snapshot per element, cropped to that element.
  * Only outermost animated elements become layers; nested ones move with their parent.
  */
-export async function snapshotLayers(el: HTMLElement, maxLayers = 12): Promise<{ canvas: HTMLCanvasElement; layers: VideoLayer[] }> {
+export async function snapshotLayers(
+  el: HTMLElement,
+  maxLayers = 12,
+  countSteps = 9,
+): Promise<{ canvas: HTMLCanvasElement; layers: VideoLayer[]; counts: VideoCount[] }> {
+  const countEls = Array.from(el.querySelectorAll<HTMLElement>('[data-count]')).slice(0, 8);
   const marked = Array.from(el.querySelectorAll<HTMLElement>('[data-wa]')).filter((n) => {
     const anc = n.parentElement?.closest('[data-wa]');
     return !anc || !el.contains(anc);
   });
   const chosen = marked.slice(0, maxLayers);
-  if (!chosen.length) return { canvas: await snapshotSlide(el), layers: [] };
+  if (!chosen.length && !countEls.length) return { canvas: await snapshotSlide(el), layers: [], counts: [] };
 
   const root = el.getBoundingClientRect();
   const k = VIDEO_W / (root.width || 360);
   const prevVis = chosen.map((n) => n.style.visibility);
   const rootVis = el.style.visibility;
+  const countText = countEls.map((n) => n.textContent);
   const layers: VideoLayer[] = [];
+  const owners: (VideoLayer | null)[] = [];
+  const counts: VideoCount[] = [];
+  const crop = (full: HTMLCanvasElement, r: DOMRect, m: number) => {
+    const x = Math.max(0, Math.floor((r.left - root.left - m) * k));
+    const y = Math.max(0, Math.floor((r.top - root.top - m) * k));
+    const w = Math.min(VIDEO_W - x, Math.ceil((r.width + m * 2) * k));
+    const h = Math.min(VIDEO_H - y, Math.ceil((r.height + m * 2) * k));
+    if (w <= 2 || h <= 2) return null;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    c.getContext('2d')!.drawImage(full, x, y, w, h, 0, 0, w, h);
+    return { canvas: c, x, y };
+  };
   try {
     chosen.forEach((n) => (n.style.visibility = 'hidden'));
+    countEls.forEach((n) => (n.style.visibility = 'hidden'));
     const canvas = await snapshotSlide(el);
 
     // everything invisible except one element at a time (visibility is inherited, so the element shows alone)
@@ -195,24 +227,52 @@ export async function snapshotLayers(el: HTMLElement, maxLayers = 12): Promise<{
       n.style.visibility = 'visible';
       const full = await snapshotSlide(el);
       n.style.visibility = 'hidden';
-      const r = n.getBoundingClientRect();
-      const m = 26; // room for hard shadows / overshoot
-      const x = Math.max(0, Math.floor((r.left - root.left - m) * k));
-      const y = Math.max(0, Math.floor((r.top - root.top - m) * k));
-      const w = Math.min(VIDEO_W - x, Math.ceil((r.width + m * 2) * k));
-      const h = Math.min(VIDEO_H - y, Math.ceil((r.height + m * 2) * k));
-      if (w <= 2 || h <= 2) continue;
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      c.getContext('2d')!.drawImage(full, x, y, w, h, 0, 0, w, h);
+      const cut = crop(full, n.getBoundingClientRect(), 26); // margin: room for hard shadows / overshoot
+      if (!cut) {
+        owners.push(null);
+        continue;
+      }
       const [kind, delay] = (n.dataset.wa || 'rise:0').split(':');
-      layers.push({ canvas: c, x, y, kind, delay: Number(delay) || 0 });
+      const layer: VideoLayer = { ...cut, kind, delay: Number(delay) || 0 };
+      layers.push(layer);
+      owners.push(layer);
     }
-    return { canvas, layers };
+
+    // count-up numbers: one snapshot per step, the number alone
+    for (let ci = 0; ci < countEls.length; ci++) {
+      const n = countEls[ci];
+      let cfg: { to: number; decimals: number; suffix: string; delay: number; duration: number };
+      try {
+        cfg = JSON.parse(n.dataset.count || '');
+      } catch {
+        continue;
+      }
+      const frames: VideoCount['frames'] = [];
+      n.style.visibility = 'visible';
+      for (let i = 0; i < countSteps; i++) {
+        const v = (cfg.to * i) / (countSteps - 1);
+        n.textContent =
+          v.toLocaleString('id-ID', { minimumFractionDigits: cfg.decimals, maximumFractionDigits: cfg.decimals }) + (cfg.suffix || '');
+        const cut = crop(await snapshotSlide(el), n.getBoundingClientRect(), 14);
+        if (cut) frames.push(cut);
+      }
+      n.textContent = countText[ci];
+      n.style.visibility = 'hidden';
+      if (frames.length < 2) continue;
+      const count: VideoCount = { frames, delay: Number(cfg.delay) || 0, duration: Number(cfg.duration) || 1.3 };
+      const idx = chosen.findIndex((c) => c.contains(n));
+      const owner = idx >= 0 ? owners[idx] : null;
+      if (owner) (owner.counts ||= []).push(count);
+      else counts.push(count);
+    }
+    return { canvas, layers, counts };
   } finally {
     el.style.visibility = rootVis;
     chosen.forEach((n, i) => (n.style.visibility = prevVis[i]));
+    countEls.forEach((n, i) => {
+      n.style.visibility = '';
+      n.textContent = countText[i];
+    });
   }
 }
 
@@ -256,8 +316,19 @@ function layerPose(kind: string, t: number, k: number) {
 }
 
 /** Longest layer entrance of a slide, in seconds (delay + settle time). */
-export function slideAnimationEnd(layers: VideoLayer[]): number {
-  return layers.reduce((m, l) => Math.max(m, l.delay + (l.kind === 'rise' ? 0.5 : 0.8)), 0);
+export function slideAnimationEnd(layers: VideoLayer[], counts: VideoCount[] = []): number {
+  const all = [...counts, ...layers.flatMap((l) => l.counts || [])];
+  return Math.max(
+    layers.reduce((m, l) => Math.max(m, l.delay + (l.kind === 'rise' ? 0.5 : 0.8)), 0),
+    all.reduce((m, c) => Math.max(m, c.delay + c.duration), 0),
+  );
+}
+
+/** Which count-up step to show `t` seconds after the slide's layers start (same ease as the on-screen count). */
+function countFrame(c: VideoCount, t: number) {
+  const p = Math.max(0, Math.min(1, (t - c.delay) / c.duration));
+  const e = 1 - Math.pow(1 - p, 3);
+  return c.frames[Math.round(e * (c.frames.length - 1))];
 }
 
 const easeOut = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
@@ -341,6 +412,10 @@ export async function recordSlides(
   /** bg + animated layers of a slide at `local` seconds (Infinity = settled) */
   const drawSlide = (sl: VideoSlide, local: number) => {
     g.drawImage(sl.canvas, -VIDEO_W / 2, -VIDEO_H / 2);
+    for (const c of sl.counts || []) {
+      const f = countFrame(c, local - LAYER_OFFSET);
+      g.drawImage(f.canvas, f.x - VIDEO_W / 2, f.y - VIDEO_H / 2);
+    }
     for (const l of sl.layers || []) {
       const lt = local - LAYER_OFFSET - l.delay;
       if (lt <= 0) continue;
@@ -354,6 +429,10 @@ export async function recordSlides(
       if (pose.r) g.rotate((pose.r * Math.PI) / 180);
       if (pose.s !== 1) g.scale(pose.s, pose.s);
       g.drawImage(l.canvas, -l.canvas.width / 2, -l.canvas.height / 2);
+      for (const c of l.counts || []) {
+        const f = countFrame(c, local - LAYER_OFFSET);
+        g.drawImage(f.canvas, f.x - l.x - l.canvas.width / 2, f.y - l.y - l.canvas.height / 2);
+      }
       g.restore();
     }
   };
