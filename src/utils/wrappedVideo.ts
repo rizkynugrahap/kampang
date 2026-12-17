@@ -12,8 +12,22 @@ import { WrappedBeat } from './wrappedBeat';
 export const VIDEO_W = 720;
 export const VIDEO_H = 1280;
 
-export interface VideoSlide {
+/** One animated element of a slide, cut out of a transparent full-slide snapshot. */
+export interface VideoLayer {
   canvas: HTMLCanvasElement;
+  /** top-left in video pixels */
+  x: number;
+  y: number;
+  /** entrance style, from the element's data-wa attribute: rise | slam | pop | tierL | chatL | chatR */
+  kind: string;
+  /** seconds after the slide starts */
+  delay: number;
+}
+
+export interface VideoSlide {
+  /** the slide with its animated elements hidden (or the whole slide when there are none) */
+  canvas: HTMLCanvasElement;
+  layers?: VideoLayer[];
   /** flash + punch-in on entry */
   boom?: boolean;
   seconds?: number;
@@ -153,6 +167,99 @@ export async function finalizeVideo(blob: Blob): Promise<VideoResult | null> {
   }
 }
 
+/**
+ * Snapshot a slide in layers so the video can replay its animations: one background with every animated
+ * element (marked data-wa) hidden, then one transparent snapshot per element, cropped to that element.
+ * Only outermost animated elements become layers; nested ones move with their parent.
+ */
+export async function snapshotLayers(el: HTMLElement, maxLayers = 12): Promise<{ canvas: HTMLCanvasElement; layers: VideoLayer[] }> {
+  const marked = Array.from(el.querySelectorAll<HTMLElement>('[data-wa]')).filter((n) => {
+    const anc = n.parentElement?.closest('[data-wa]');
+    return !anc || !el.contains(anc);
+  });
+  const chosen = marked.slice(0, maxLayers);
+  if (!chosen.length) return { canvas: await snapshotSlide(el), layers: [] };
+
+  const root = el.getBoundingClientRect();
+  const k = VIDEO_W / (root.width || 360);
+  const prevVis = chosen.map((n) => n.style.visibility);
+  const rootVis = el.style.visibility;
+  const layers: VideoLayer[] = [];
+  try {
+    chosen.forEach((n) => (n.style.visibility = 'hidden'));
+    const canvas = await snapshotSlide(el);
+
+    // everything invisible except one element at a time (visibility is inherited, so the element shows alone)
+    el.style.visibility = 'hidden';
+    for (const n of chosen) {
+      n.style.visibility = 'visible';
+      const full = await snapshotSlide(el);
+      n.style.visibility = 'hidden';
+      const r = n.getBoundingClientRect();
+      const m = 26; // room for hard shadows / overshoot
+      const x = Math.max(0, Math.floor((r.left - root.left - m) * k));
+      const y = Math.max(0, Math.floor((r.top - root.top - m) * k));
+      const w = Math.min(VIDEO_W - x, Math.ceil((r.width + m * 2) * k));
+      const h = Math.min(VIDEO_H - y, Math.ceil((r.height + m * 2) * k));
+      if (w <= 2 || h <= 2) continue;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d')!.drawImage(full, x, y, w, h, 0, 0, w, h);
+      const [kind, delay] = (n.dataset.wa || 'rise:0').split(':');
+      layers.push({ canvas: c, x, y, kind, delay: Number(delay) || 0 });
+    }
+    return { canvas, layers };
+  } finally {
+    el.style.visibility = rootVis;
+    chosen.forEach((n, i) => (n.style.visibility = prevVis[i]));
+  }
+}
+
+/** Damped spring 0→1 (mass 1), same parameters motion uses. */
+function spring(t: number, stiffness: number, damping: number): number {
+  if (t <= 0) return 0;
+  const w0 = Math.sqrt(stiffness);
+  const z = Math.min(0.99, damping / (2 * w0));
+  const wd = w0 * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w0 * t) * (Math.cos(wd * t) + ((z * w0) / wd) * Math.sin(wd * t));
+}
+
+/** Transform of a layer `t` seconds after its own delay (CSS px offsets are scaled by k). */
+function layerPose(kind: string, t: number, k: number) {
+  const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+  switch (kind) {
+    case 'slam': {
+      const p = spring(t, 320, 17);
+      return { a: clamp01(p * 1.6), s: 2.4 - 1.4 * p, r: -12 * (1 - p), dx: 0, dy: 0 };
+    }
+    case 'pop': {
+      const p = spring(t, 260, 14);
+      return { a: clamp01(p * 1.6), s: 0.4 + 0.6 * p, r: 0, dx: 0, dy: 0 };
+    }
+    case 'tierL': {
+      const p = spring(t, 140, 18);
+      return { a: clamp01(p * 1.4), s: 1, r: 0, dx: -300 * k * (1 - p), dy: 0 };
+    }
+    case 'chatL':
+    case 'chatR': {
+      const p = spring(t, 200, 18);
+      return { a: clamp01(p * 1.5), s: 0.9 + 0.1 * p, r: 0, dx: (kind === 'chatL' ? -30 : 30) * k * (1 - p), dy: 0 };
+    }
+    default: {
+      // rise: 0.5s, ease [0.22, 1, 0.36, 1] ≈ easeOutQuart
+      const u = clamp01(t / 0.5);
+      const p = 1 - Math.pow(1 - u, 4);
+      return { a: p, s: 1, r: 0, dx: 0, dy: 30 * k * (1 - p) };
+    }
+  }
+}
+
+/** Longest layer entrance of a slide, in seconds (delay + settle time). */
+export function slideAnimationEnd(layers: VideoLayer[]): number {
+  return layers.reduce((m, l) => Math.max(m, l.delay + (l.kind === 'rise' ? 0.5 : 0.8)), 0);
+}
+
 const easeOut = (t: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
 
 /** Play the slides on a canvas in real time and record them (with the beat) to a video file. */
@@ -229,6 +336,28 @@ export async function recordSlides(
   });
   const total = t0 + 0.4;
 
+  const LAYER_OFFSET = 0.12; // layers start right after the slide transition, like on screen
+  const k = VIDEO_W / 360;
+  /** bg + animated layers of a slide at `local` seconds (Infinity = settled) */
+  const drawSlide = (sl: VideoSlide, local: number) => {
+    g.drawImage(sl.canvas, -VIDEO_W / 2, -VIDEO_H / 2);
+    for (const l of sl.layers || []) {
+      const lt = local - LAYER_OFFSET - l.delay;
+      if (lt <= 0) continue;
+      const pose = layerPose(l.kind, lt, k);
+      if (pose.a <= 0.001) continue;
+      const cx = l.x + l.canvas.width / 2 - VIDEO_W / 2;
+      const cy = l.y + l.canvas.height / 2 - VIDEO_H / 2;
+      g.save();
+      g.globalAlpha *= pose.a;
+      g.translate(cx + pose.dx, cy + pose.dy);
+      if (pose.r) g.rotate((pose.r * Math.PI) / 180);
+      if (pose.s !== 1) g.scale(pose.s, pose.s);
+      g.drawImage(l.canvas, -l.canvas.width / 2, -l.canvas.height / 2);
+      g.restore();
+    }
+  };
+
   const drawFrame = (t: number) => {
     const idx = Math.max(
       0,
@@ -245,20 +374,23 @@ export async function recordSlides(
     const prev = timeline[timeline.indexOf(cur) - 1];
     const enter = easeOut(local / 0.35);
     if (prev && local < 0.35) {
+      g.save();
       g.globalAlpha = 1 - enter;
-      g.drawImage(prev.s.canvas, 0, 0);
-      g.globalAlpha = 1;
+      g.translate(VIDEO_W / 2, VIDEO_H / 2);
+      drawSlide(prev.s, Infinity);
+      g.restore();
     }
 
     // current slide: punch-in + tiny rotation, then slow ken-burns
-    const punch = cur.s.boom ? 0.14 : 0.08;
-    const scale = 1 + punch * (1 - enter) + 0.035 * (local / dur);
+    const animated = Boolean(cur.s.layers?.length);
+    const punch = (cur.s.boom ? 0.14 : 0.08) * (animated ? 0.5 : 1);
+    const scale = 1 + punch * (1 - enter) + (animated ? 0.015 : 0.035) * (local / dur);
     const rot = ((cur.s.boom ? 2.2 : 1.2) * (1 - enter) * Math.PI) / 180;
     g.globalAlpha = Math.min(1, 0.15 + enter);
     g.translate(VIDEO_W / 2, VIDEO_H / 2);
     g.rotate(rot);
     g.scale(scale, scale);
-    g.drawImage(cur.s.canvas, -VIDEO_W / 2, -VIDEO_H / 2);
+    drawSlide(cur.s, local);
     g.restore();
 
     // boom flash

@@ -42,7 +42,7 @@ import { teamDisplayName } from '../utils/teamLabels';
 import { sfx, SfxName, setSfxEnabled, sfxEnabled } from '../utils/wrappedSfx';
 import { wrappedBeat } from '../utils/wrappedBeat';
 import { loadYoutubeApi, parseYoutubeLinks, YTPlayer, YT_STATE } from '../utils/wrappedYoutube';
-import { recordSlides, snapshotSlide, VideoResult, videoSupported, waitForImages } from '../utils/wrappedVideo';
+import { recordSlides, slideAnimationEnd, snapshotLayers, snapshotSlide, VideoResult, videoSupported, waitForImages } from '../utils/wrappedVideo';
 import { getWrappedSongUrl } from '../services/firestoreSync';
 import type { WrappedMedia, WrappedSong } from '../services/firestoreSync';
 
@@ -183,19 +183,23 @@ const HeroTile: React.FC<{ hero: string; size?: number; rotate?: number; classNa
 // Motion helpers & decorations
 // ---------------------------------------------------------------------------
 
+// `data-wa` = how the share video should replay this element's entrance (see wrappedVideo.ts)
 const rise = (delay = 0) => ({
+  'data-wa': `rise:${delay}`,
   initial: { opacity: 0, y: 30 },
   animate: { opacity: 1, y: 0 },
   transition: { delay, duration: 0.5, ease: [0.22, 1, 0.36, 1] as const },
 });
 
 const slam = (delay = 0, rotate = 0) => ({
+  'data-wa': `slam:${delay}`,
   initial: { opacity: 0, scale: 2.4, rotate: rotate - 12 },
   animate: { opacity: 1, scale: 1, rotate },
   transition: { delay, type: 'spring' as const, stiffness: 320, damping: 17 },
 });
 
 const pop = (delay = 0) => ({
+  'data-wa': `pop:${delay}`,
   initial: { opacity: 0, scale: 0.4 },
   animate: { opacity: 1, scale: 1 },
   transition: { delay, type: 'spring' as const, stiffness: 260, damping: 14 },
@@ -1122,6 +1126,7 @@ function buildSeasonSlides(w: SeasonWrappedData): SlideDef[] {
             {w.tierList.map((t, i) => (
               <motion.div
                 key={t.tier}
+                data-wa={`tierL:${0.5 + i * 0.3}`}
                 initial={{ x: -300, opacity: 0 }}
                 animate={{ x: 0, opacity: 1 }}
                 transition={{ delay: 0.5 + i * 0.3, type: 'spring', stiffness: 140, damping: 18 }}
@@ -1312,6 +1317,7 @@ function buildSeasonSlides(w: SeasonWrappedData): SlideDef[] {
               c.kind === 'caster' ? (
                 <motion.div
                   key={i}
+                  data-wa={`chatL:${0.5 + i * 0.9}`}
                   initial={{ opacity: 0, x: -30, scale: 0.9 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   transition={{ delay: 0.5 + i * 0.9, type: 'spring', stiffness: 200, damping: 18 }}
@@ -1330,6 +1336,7 @@ function buildSeasonSlides(w: SeasonWrappedData): SlideDef[] {
               ) : (
                 <motion.div
                   key={i}
+                  data-wa={`chatR:${0.5 + i * 0.9}`}
                   initial={{ opacity: 0, x: 30, scale: 0.9 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   transition={{ delay: 0.5 + i * 0.9, type: 'spring', stiffness: 200, damping: 18 }}
@@ -2108,7 +2115,9 @@ const ShareOverlay: React.FC<{
   onCancel: () => void;
   onShare: () => void;
   onDownload: () => void;
-}> = ({ open, exp, canVideo, canShareFile, onVideo, onText, onCloseSheet, onCancel, onShare, onDownload }) => {
+  /** music hint under the video button (e.g. YouTube can't be recorded) */
+  musicNote?: string;
+}> = ({ open, exp, canVideo, canShareFile, musicNote, onVideo, onText, onCloseSheet, onCancel, onShare, onDownload }) => {
   const card = 'w-full max-w-[340px] rounded-3xl border-[3px] border-black p-5 text-black';
   const bigBtn =
     'flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl border-[3px] border-black px-4 py-3 text-[15px] uppercase disabled:cursor-not-allowed disabled:opacity-50';
@@ -2136,6 +2145,9 @@ const ShareOverlay: React.FC<{
           <p className="mb-3 mt-1.5 text-center text-[11px] font-bold text-black/55">
             {canVideo ? 'jadi file video, langsung share ke WA / IG / TikTok (±1 menit)' : 'browser ini belum bisa bikin video 😭'}
           </p>
+          {canVideo && musicNote && (
+            <p className="-mt-1.5 mb-3 text-center text-[10.5px] font-bold leading-snug text-black/45">{musicNote}</p>
+          )}
           <button onClick={onText} className={bigBtn} style={{ ...DISPLAY, background: '#fff', boxShadow: HARD(4) }}>
             <Share2 size={18} /> share teks aja
           </button>
@@ -2715,10 +2727,17 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
       for (let i = 0; i < els.length; i++) {
         if (signal.cancelled) return;
         setExp({ phase: 'snap', p: i / els.length, label: `motret slide ${i + 1}/${els.length} 📸` });
-        frames.push({
-          canvas: await snapshotSlide(els[i]),
-          boom: Boolean(exportSlides[i]?.sound?.some((x) => x.name === 'boom')),
-        });
+        const boom = Boolean(exportSlides[i]?.sound?.some((x) => x.name === 'boom'));
+        try {
+          const { canvas, layers } = await snapshotLayers(els[i]);
+          const first = i === 0;
+          const last = i === els.length - 1;
+          const base = first ? 3 : last ? 3.6 : 2.7;
+          const seconds = layers.length ? Math.min(6.5, Math.max(base, slideAnimationEnd(layers) + 1.7)) : base;
+          frames.push({ canvas, layers, boom, seconds });
+        } catch {
+          frames.push({ canvas: await snapshotSlide(els[i]), boom });
+        }
       }
       if (signal.cancelled) return;
       setExp({ phase: 'rec', p: 0, label: 'ngerekam video 🎬' });
@@ -2779,6 +2798,11 @@ export const SeasonWrapped: React.FC<SeasonWrappedProps> = ({ season, matches, c
           exp={exp}
           canVideo={videoSupported()}
           canShareFile={canShareFile}
+          musicNote={
+            songTrack
+              ? `🎵 lagunya ikut: ${songTrack.title || 'lagu upload'}`
+              : 'lagu YouTube gak bisa ikut kerekam 🙏 biar lagunya masuk video, upload mp3-nya di Atur Wrapped → Lagu'
+          }
           onVideo={startVideo}
           onText={() => {
             setShareOpen(false);
