@@ -25,25 +25,32 @@ export const WrappedSongUploads: React.FC = () => {
   useEffect(() => subscribeToWrappedSongs(setSongs), []);
   useEffect(() => () => audioRef.current?.pause(), []);
 
-  const onFile = async (f?: File | null) => {
-    if (!f) return;
+  const [queueLabel, setQueueLabel] = useState('');
+  const onFiles = async (files: File[]) => {
+    if (!files.length) return;
     setErr('');
-    if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|ogg|wav)$/i.test(f.name)) {
-      setErr('Itu bukan file lagu 😅 pilih file mp3.');
-      return;
+    const errors: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|ogg|wav)$/i.test(f.name)) {
+        errors.push(`${f.name}: bukan file lagu`);
+        continue;
+      }
+      if (f.size > WRAPPED_SONG_MAX_BYTES) {
+        errors.push(`${f.name}: kegedean (${mb(f.size)}, maks ${mb(WRAPPED_SONG_MAX_BYTES)})`);
+        continue;
+      }
+      setQueueLabel(files.length > 1 ? ` (${i + 1}/${files.length})` : '');
+      setProgress(0);
+      try {
+        await uploadWrappedSong(f, f.name.replace(/\.[^.]+$/, ''), setProgress);
+      } catch (e) {
+        errors.push(`${f.name}: gagal upload (${e instanceof Error ? e.message : String(e)})`);
+      }
     }
-    if (f.size > WRAPPED_SONG_MAX_BYTES) {
-      setErr(`Kegedean (${mb(f.size)}). Maks ${mb(WRAPPED_SONG_MAX_BYTES)} — potong bagian reff-nya aja (1–2 menit).`);
-      return;
-    }
-    setProgress(0);
-    try {
-      await uploadWrappedSong(f, f.name.replace(/\.[^.]+$/, ''), setProgress);
-    } catch (e) {
-      setErr('Gagal upload: ' + (e instanceof Error ? e.message : String(e)));
-    } finally {
-      setProgress(null);
-    }
+    setProgress(null);
+    setQueueLabel('');
+    if (errors.length) setErr(errors.join(' · '));
   };
 
   const togglePreview = async (s: WrappedSong) => {
@@ -78,11 +85,11 @@ export const WrappedSongUploads: React.FC = () => {
 
   return (
     <section className="mb-5">
-      <h4 className="text-sm font-black text-[#F2EDE4]">📤 Upload lagu (mp3)</h4>
+      <h4 className="text-sm font-black text-[#F2EDE4]">🎵 Playlist Kampang (mp3)</h4>
       <p className="mb-2 mt-1 text-[11px] leading-relaxed text-[#9C948A]">
-        Paling aman: lagu disimpan di database website, jadi <b>bunyi di jaringan mana pun</b> (YouTube diblok juga aman) dan{' '}
-        <b>ikut masuk ke video share</b>. Maks {mb(WRAPPED_SONG_MAX_BYTES)} per lagu — potong bagian reff 1–2 menit aja. Kalau ada
-        lagu upload, link YouTube di bawah tidak dipakai.
+        Satu playlist buat semua: <b>musik latar website</b> (tombol 🎵 di pojok kanan bawah) dan <b>lagu Wrapped</b> yang ikut masuk
+        ke video share. Lagu disimpan di database website, jadi bunyi di jaringan mana pun. Maks {mb(WRAPPED_SONG_MAX_BYTES)} per
+        lagu, bisa pilih banyak file sekaligus. Centang <b>Wrapped</b> / <b>Latar</b> buat atur lagu dipakai di mana.
       </p>
 
       <div className="space-y-1.5">
@@ -122,7 +129,27 @@ export const WrappedSongUploads: React.FC = () => {
                     if (v !== (s.start || 0)) void updateWrappedSong(s.id, { start: v });
                   }}
                   className="w-12 rounded border border-[#332C25] bg-[#1B1714] px-1 text-[10px] text-[#F2EDE4] outline-none focus:border-[#E8B33D]"
+                  title="Buat Wrapped: lagu mulai dari detik ini (langsung ke reff)"
                 />
+              </div>
+              <div className="mt-1 flex items-center gap-1.5">
+                {(
+                  [
+                    ['wrapped', '🎬 Wrapped'],
+                    ['bgm', '🎧 Latar'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    onClick={() => void updateWrappedSong(s.id, { [k]: !s[k] })}
+                    className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10px] font-black ${
+                      s[k] ? 'border-[#E8B33D] bg-[#E8B33D]/15 text-[#E8B33D]' : 'border-[#332C25] text-[#5F584F] line-through'
+                    }`}
+                    title={s[k] ? `Dipakai buat ${label} — klik buat matiin` : `Tidak dipakai buat ${label} — klik buat nyalain`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
             <button
@@ -143,11 +170,11 @@ export const WrappedSongUploads: React.FC = () => {
       >
         {progress !== null ? (
           <>
-            <Loader2 size={14} className="animate-spin" /> Upload… {Math.round(progress * 100)}%
+            <Loader2 size={14} className="animate-spin" /> Upload{queueLabel}… {Math.round(progress * 100)}%
           </>
         ) : (
           <>
-            <Upload size={14} /> Upload mp3
+            <Upload size={14} /> Upload mp3 (bisa banyak)
           </>
         )}
       </button>
@@ -155,9 +182,10 @@ export const WrappedSongUploads: React.FC = () => {
         ref={fileRef}
         type="file"
         accept="audio/*,.mp3"
+        multiple
         className="hidden"
         onChange={(e) => {
-          void onFile(e.target.files?.[0]);
+          void onFiles(Array.from(e.target.files || []));
           e.target.value = '';
         }}
       />

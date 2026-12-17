@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Clapperboard, X } from 'lucide-react';
 import { LagaAmalSeasonData, Match } from '../types';
 import { SeasonWrapped } from './SeasonWrapped';
+import { BGM_HOLD_EVENT } from './PlaylistPlayer';
 import { usePlayerAuth } from '../contexts/PlayerAuthContext';
 import { filterMatchesForSeason, parseSeasonEndDate, seasonNumberOf } from '../utils/seasonWrapped';
 import { WRAPPED_AUTO_POPUP_DAYS } from '../constants/wrappedAssets';
@@ -50,6 +51,11 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
   useEffect(() => subscribeToWrappedMedia(setMedia), []);
   const [songs, setSongs] = useState<WrappedSong[]>([]);
   useEffect(() => subscribeToWrappedSongs(setSongs), []);
+  const wrappedSongs = useMemo(() => songs.filter((s) => s.wrapped), [songs]);
+  // the site's background music steps aside while the reels play their own
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent(BGM_HOLD_EVENT, { detail: { source: 'wrapped', hold: Boolean(open) } }));
+  }, [open]);
 
   // Most recently ended season that is still inside the "fresh" window
   const releasedSeason = useMemo(() => {
@@ -127,7 +133,7 @@ export const SeasonWrappedLauncher: React.FC<Props> = ({ seasons, matches }) => 
           initialPicker={open.pick}
           youtubeLinks={youtubeLinks}
           media={media}
-          songs={songs}
+          songs={wrappedSongs}
           currentPlayerName={session?.isLoggedIn ? session.playerName : undefined}
           onClose={() => setOpen(null)}
         />

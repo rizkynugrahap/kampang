@@ -306,11 +306,15 @@ export interface WrappedSong {
   totalParts: number;
   /** start playback from this second (jump to the chorus) */
   start?: number;
+  /** used as Wrapped music (default true) */
+  wrapped: boolean;
+  /** used as site background music (default true) */
+  bgm: boolean;
   createdAt?: string;
 }
 
 const SONG_CHUNK = 700_000; // characters of base64 per part doc (Firestore doc limit is 1 MiB)
-export const WRAPPED_SONG_MAX_BYTES = 6 * 1024 * 1024;
+export const WRAPPED_SONG_MAX_BYTES = 10 * 1024 * 1024;
 
 export function subscribeToWrappedSongs(callback: (songs: WrappedSong[]) => void): Unsubscribe {
   return onSnapshot(
@@ -327,6 +331,8 @@ export function subscribeToWrappedSongs(callback: (songs: WrappedSong[]) => void
           size: v.size || 0,
           totalParts: v.totalParts,
           start: v.start || 0,
+          wrapped: v.wrapped !== false,
+          bgm: v.bgm !== false,
           createdAt: v.createdAt,
         });
       });
@@ -354,7 +360,7 @@ export async function uploadWrappedSong(
   title: string,
   onProgress?: (p: number) => void
 ): Promise<void> {
-  if (file.size > WRAPPED_SONG_MAX_BYTES) throw new Error('File terlalu besar (maks 6 MB)');
+  if (file.size > WRAPPED_SONG_MAX_BYTES) throw new Error('File terlalu besar (maks 10 MB)');
   const b64 = await fileToBase64(file);
   const totalParts = Math.ceil(b64.length / SONG_CHUNK);
   const ref = doc(collection(db, 'wrapped_songs'));
@@ -371,24 +377,34 @@ export async function uploadWrappedSong(
   await updateDoc(ref, { ready: true, updatedAt: new Date().toISOString() });
 }
 
-export async function updateWrappedSong(id: string, patch: { title?: string; start?: number }): Promise<void> {
+export async function updateWrappedSong(
+  id: string,
+  patch: { title?: string; start?: number; wrapped?: boolean; bgm?: boolean }
+): Promise<void> {
   await updateDoc(doc(db, 'wrapped_songs', id), { ...patch, updatedAt: new Date().toISOString() });
 }
 
 export async function deleteWrappedSong(song: Pick<WrappedSong, 'id' | 'totalParts'>): Promise<void> {
   await deleteDoc(doc(db, 'wrapped_songs', song.id));
+  void caches?.open(SONG_CACHE).then((c) => c.delete(songCacheUrl(song.id))).catch(() => undefined);
   for (let i = 0; i < song.totalParts; i++) {
     await deleteDoc(doc(db, 'wrapped_songs', song.id, 'parts', String(i))).catch(() => undefined);
   }
 }
 
 const songUrlCache = new Map<string, Promise<string>>();
+const SONG_CACHE = 'kampang-songs-v1';
+const songCacheUrl = (id: string) => `/__kampang_song/${id}`;
 
 /** Download a song's parts and return a blob: URL (cached for the page's lifetime). */
 export function getWrappedSongUrl(song: Pick<WrappedSong, 'id' | 'totalParts' | 'mime'>): Promise<string> {
   const hit = songUrlCache.get(song.id);
   if (hit) return hit;
   const p = (async () => {
+    // each device downloads a song from Firestore once, then plays it from the browser cache
+    const cache = typeof caches !== 'undefined' ? await caches.open(SONG_CACHE).catch(() => null) : null;
+    const cached = await cache?.match(songCacheUrl(song.id)).catch(() => undefined);
+    if (cached) return URL.createObjectURL(await cached.blob());
     const parts = await Promise.all(
       Array.from({ length: song.totalParts }, (_, i) => getDoc(doc(db, 'wrapped_songs', song.id, 'parts', String(i))))
     );
@@ -397,7 +413,9 @@ export function getWrappedSongUrl(song: Pick<WrappedSong, 'id' | 'totalParts' | 
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([bytes], { type: song.mime || 'audio/mpeg' }));
+    const blob = new Blob([bytes], { type: song.mime || 'audio/mpeg' });
+    void cache?.put(songCacheUrl(song.id), new Response(blob, { headers: { 'Content-Type': blob.type } })).catch(() => undefined);
+    return URL.createObjectURL(blob);
   })();
   songUrlCache.set(song.id, p);
   p.catch(() => songUrlCache.delete(song.id));
